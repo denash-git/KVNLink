@@ -340,7 +340,8 @@ async function handleApi(request, response, route) {
   }
 
   if (route === '/api/settings' && request.method === 'GET') {
-    return sendJson(response, 200, await getSettings());
+    const settings = await getSettings();
+    return sendJson(response, 200, { ...settings, coreVersion: null, coreRollback: false });
   }
 
   if (route === '/api/settings' && request.method === 'PUT') {
@@ -379,6 +380,10 @@ async function handleApi(request, response, route) {
     }
   }
 
+  if (route === '/api/updates/core' && request.method === 'GET') {
+    return sendJson(response, 501, { error: 'Проверка ядра доступна только на роутере Keenetic' });
+  }
+
   if (route === '/api/updates/core' && request.method === 'POST') {
     if (!isRouter) return sendJson(response, 501, { error: 'Обновление ядра доступно только на роутере Keenetic' });
     try {
@@ -387,6 +392,10 @@ async function handleApi(request, response, route) {
     } catch (error) {
       return sendJson(response, 500, { error: error.stderr?.trim() || error.message });
     }
+  }
+
+  if (route === '/api/updates/core/rollback' && request.method === 'POST') {
+    return sendJson(response, 501, { error: 'Откат ядра доступен только на роутере Keenetic' });
   }
 
   return sendJson(response, 404, { error: 'Не найдено' });

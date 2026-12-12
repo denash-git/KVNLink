@@ -61,6 +61,14 @@ write_settings_patch() {
     }
 }
 
+core_current_version() {
+    [ -x /opt/bin/sing-box ] && /opt/bin/sing-box version 2>/dev/null | awk 'NR==1 {print $3}'
+}
+
+core_has_rollback() {
+    [ -x /opt/var/lib/kvn-link/sing-box.previous ] && echo true || echo false
+}
+
 detect_lan_ip() {
     dev=${KVN_LINK_LAN_DEVICE:-${KVN_ROUTE_LAN_DEVICE:-br0}}
     ip -o -4 addr show dev "$dev" 2>/dev/null | awk '$3=="inet" && / scope global/ && !/ secondary / {
@@ -328,7 +336,10 @@ case "$REQUEST_METHOD:$route" in
         fi
         ;;
     GET:/settings)
-        json_reply '200 OK' "$settings_json"
+        core_ver=$(core_current_version)
+        core_rb=$(core_has_rollback)
+        reply=$(printf '%s\n' "$settings_json" | jq -c --arg cv "$core_ver" --argjson rb "$core_rb" '. + {coreVersion: (if $cv == "" then null else $cv end), coreRollback: $rb}')
+        json_reply '200 OK' "$reply"
         ;;
     PUT:/settings)
         body=$(read_body)
@@ -341,6 +352,23 @@ case "$REQUEST_METHOD:$route" in
     GET:/updates/check)
         info=$(check_github_updates) || json_reply '502 Bad Gateway' '{"error":"Не удалось проверить обновления на GitHub"}'
         json_reply '200 OK' "$info"
+        ;;
+    GET:/updates/core)
+        [ -x "$kvn_cli" ] || json_reply '500 Internal Server Error' '{"error":"Утилита /opt/bin/kvn-link не найдена"}'
+        out=$("$kvn_cli" check 2>&1) || {
+            err=$(printf '%s\n' "$out" | tail -n 1)
+            [ -n "$err" ] || err='Не удалось проверить релиз sing-box-lx'
+            json_reply '502 Bad Gateway' "$(jq -nc --arg e "$err" '{error:$e}')"
+        }
+        line1=$(printf '%s\n' "$out" | sed -n '1p')
+        arch=$(printf '%s\n' "$out" | sed -n '2p')
+        dl_url=$(printf '%s\n' "$out" | sed -n '4p')
+        cur=$(printf '%s\n' "$line1" | sed -n 's/^sing-box version //p')
+        lat=$(printf '%s\n' "$dl_url" | sed -n 's#^.*/download/v\([^/]*\)/.*#\1#p')
+        has_upd=false
+        [ -n "$lat" ] && [ "$cur" != "$lat" ] && has_upd=true
+        rb=$(core_has_rollback)
+        json_reply '200 OK' "$(jq -nc --arg c "$cur" --arg l "$lat" --arg a "$arch" --argjson u "$has_upd" --argjson rb "$rb" '{current:(if $c=="" then null else $c end), latest:$l, archive:$a, hasUpdate:$u, rollbackAvailable:$rb}')"
         ;;
     POST:/updates/apply)
         [ -x "$kvn_cli" ] || json_reply '500 Internal Server Error' '{"error":"Утилита /opt/bin/kvn-link не найдена"}'
@@ -360,13 +388,35 @@ case "$REQUEST_METHOD:$route" in
         ;;
     POST:/updates/core)
         [ -x "$kvn_cli" ] || json_reply '500 Internal Server Error' '{"error":"Утилита /opt/bin/kvn-link не найдена"}'
-        out=$("$kvn_cli" update 2>&1)
+        body=$(read_body)
+        req_ver=$(printf '%s' "$body" | jq -r '.version // ""' 2>/dev/null)
+        if [ -n "$req_ver" ]; then
+            out=$("$kvn_cli" update "v${req_ver#v}" 2>&1)
+        else
+            out=$("$kvn_cli" update 2>&1)
+        fi
         rc=$?
         if [ "$rc" -eq 0 ]; then
-            json_reply '200 OK' "$(jq -nc --arg o "$out" '{ok:true, output:$o}')"
+            core_ver=$(core_current_version)
+            core_rb=$(core_has_rollback)
+            json_reply '200 OK' "$(jq -nc --arg o "$out" --arg cv "$core_ver" --argjson rb "$core_rb" '{ok:true, output:$o, coreVersion:(if $cv=="" then null else $cv end), coreRollback:$rb}')"
         else
             err=$(printf '%s\n' "$out" | tail -n 1)
             [ -n "$err" ] || err='Ошибка обновления ядра'
+            json_reply '500 Internal Server Error' "$(jq -nc --arg e "$err" '{error:$e}')"
+        fi
+        ;;
+    POST:/updates/core/rollback)
+        [ -x "$kvn_cli" ] || json_reply '500 Internal Server Error' '{"error":"Утилита /opt/bin/kvn-link не найдена"}'
+        out=$("$kvn_cli" rollback-core 2>&1)
+        rc=$?
+        if [ "$rc" -eq 0 ]; then
+            core_ver=$(core_current_version)
+            core_rb=$(core_has_rollback)
+            json_reply '200 OK' "$(jq -nc --arg o "$out" --arg cv "$core_ver" --argjson rb "$core_rb" '{ok:true, output:$o, coreVersion:(if $cv=="" then null else $cv end), coreRollback:$rb}')"
+        else
+            err=$(printf '%s\n' "$out" | tail -n 1)
+            [ -n "$err" ] || err='Ошибка отката ядра'
             json_reply '500 Internal Server Error' "$(jq -nc --arg e "$err" '{error:$e}')"
         fi
         ;;

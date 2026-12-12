@@ -441,6 +441,7 @@ pre::-webkit-scrollbar-track { background: transparent; }
   padding: 18px 22px; display: grid; gap: 16px;
 }
 .settings-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+.settings-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .settings-row + .settings-row { border-top: 1px solid var(--border); padding-top: 16px; }
 .settings-info { display: grid; gap: 3px; min-width: 0; }
 .settings-info strong { font-size: 14px; font-weight: 650; }

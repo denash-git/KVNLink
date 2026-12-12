@@ -217,7 +217,19 @@
                   <strong>Ядро sing-box-lx</strong>
                   <span class="settings-meta" id="core-version-meta">Проверка версии ядра на роутере</span>
                 </div>
-                <button type="button" class="code-btn" id="update-core-btn">Обновить ядро</button>
+                <div class="settings-actions">
+                  <button type="button" class="code-btn accent" id="check-core-btn">Проверить</button>
+                  <button type="button" class="code-btn" id="rollback-core-btn" hidden>Откатить</button>
+                </div>
+              </div>
+              <div class="update-box" id="core-update-result" hidden>
+                <div class="settings-row">
+                  <div class="settings-info">
+                    <strong id="core-status-title"></strong>
+                    <span class="settings-meta" id="core-status-meta"></span>
+                  </div>
+                  <button type="button" class="code-btn apply" id="update-core-btn">Обновить сейчас</button>
+                </div>
               </div>
             </div>
           </section>

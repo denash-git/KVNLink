@@ -26,6 +26,7 @@ let lanIp = '192.168.1.1';
 let sessionMode = 'local';
 let pendingApply = false;
 let latestUpdateVersion = '';
+let latestCoreVersion = '';
 let currentFile = 'config.json';
 let editingConnection;
 let editingProxy;
@@ -728,7 +729,16 @@ applyBannerBtn.addEventListener('click', () => applyToRouter(applyBannerBtn));
 const autoUpdateToggle = $('#auto-update-toggle');
 const checkUpdatesBtn = $('#check-updates-btn');
 const installUpdateBtn = $('#install-update-btn');
+const checkCoreBtn = $('#check-core-btn');
+const rollbackCoreBtn = $('#rollback-core-btn');
 const updateCoreBtn = $('#update-core-btn');
+
+function renderCoreMeta(version, rollback) {
+  $('#core-version-meta').textContent = version
+    ? `Установлена: v${version} · Leadaxe/sing-box-lx`
+    : 'Ядро sing-box-lx не установлено · Leadaxe/sing-box-lx';
+  rollbackCoreBtn.hidden = !rollback;
+}
 
 async function loadSettings() {
   const res = await api('/api/settings');
@@ -736,6 +746,7 @@ async function loadSettings() {
   if (res.ok && res.data) {
     autoUpdateToggle.checked = Boolean(res.data.autoUpdate);
     setPendingApply(Boolean(res.data.pendingApply));
+    renderCoreMeta(res.data.coreVersion, res.data.coreRollback);
   }
   $('#core-update-box').hidden = sessionMode !== 'keenetic';
 }
@@ -774,9 +785,35 @@ checkUpdatesBtn.addEventListener('click', async () => {
   const notes = $('#update-notes');
   notes.textContent = info.releaseNotes || '';
   notes.hidden = !(info.hasUpdate && info.releaseNotes);
-  if (info.core) {
-    $('#core-version-meta').textContent = `${info.core.current}${info.core.archive ? ` · последний релиз: ${info.core.archive}` : ''}`;
+  if (info.core?.current) {
+    const clean = info.core.current.replace(/^sing-box version\s+/i, '').trim();
+    if (clean && !clean.includes('not installed')) {
+      renderCoreMeta(clean, !rollbackCoreBtn.hidden);
+    }
   }
+});
+
+checkCoreBtn.addEventListener('click', async () => {
+  checkCoreBtn.disabled = true;
+  const res = await api('/api/updates/core');
+  checkCoreBtn.disabled = false;
+  if (res.status === 401) return showLogin('Сессия истекла');
+  if (!res.ok) {
+    toast(res.data?.error ?? 'Не удалось проверить релиз sing-box-lx');
+    return;
+  }
+  const info = res.data;
+  latestCoreVersion = info.latest || '';
+  renderCoreMeta(info.current, info.rollbackAvailable);
+  $('#core-update-result').hidden = false;
+  $('#core-status-title').textContent = !info.current
+    ? `Ядро не установлено · доступна v${info.latest}`
+    : info.hasUpdate
+      ? `Доступно обновление ядра v${info.latest}`
+      : `Установлена актуальная версия v${info.current}`;
+  $('#core-status-meta').textContent = `${info.current ? `Текущая: v${info.current}` : 'Текущая: нет'} · На GitHub: v${info.latest}${info.archive ? ` (${info.archive})` : ''}`;
+  updateCoreBtn.textContent = !info.current || info.hasUpdate ? 'Обновить сейчас' : 'Переустановить';
+  updateCoreBtn.className = !info.current || info.hasUpdate ? 'code-btn apply' : 'code-btn';
 });
 
 installUpdateBtn.addEventListener('click', () => {
@@ -803,16 +840,51 @@ installUpdateBtn.addEventListener('click', () => {
   );
 });
 
-updateCoreBtn.addEventListener('click', async () => {
-  updateCoreBtn.disabled = true;
-  const res = await api('/api/updates/core', { method: 'POST' });
-  updateCoreBtn.disabled = false;
-  if (res.status === 401) return showLogin('Сессия истекла');
-  if (res.ok) {
-    toast(res.data?.output || 'Ядро sing-box-lx обновлено');
-  } else {
-    toast(res.data?.error ?? 'Ошибка обновления ядра');
-  }
+updateCoreBtn.addEventListener('click', () => {
+  const label = latestCoreVersion ? ` до v${latestCoreVersion}` : '';
+  confirmAction(
+    `Установить ядро sing-box-lx${label}? Текущий config.json будет проверен до замены, а прежний бинарник сохранится для отката.`,
+    'Установить',
+    async () => {
+      updateCoreBtn.disabled = true;
+      checkCoreBtn.disabled = true;
+      const res = await api('/api/updates/core', {
+        method: 'POST',
+        body: JSON.stringify(latestCoreVersion ? { version: latestCoreVersion } : {}),
+      });
+      updateCoreBtn.disabled = false;
+      checkCoreBtn.disabled = false;
+      if (res.status === 401) return showLogin('Сессия истекла');
+      if (res.ok) {
+        renderCoreMeta(res.data?.coreVersion, res.data?.coreRollback);
+        $('#core-update-result').hidden = true;
+        toast(res.data?.output || 'Ядро sing-box-lx обновлено');
+      } else {
+        toast(res.data?.error ?? 'Ошибка обновления ядра');
+      }
+    },
+    'blue-solid',
+  );
+});
+
+rollbackCoreBtn.addEventListener('click', () => {
+  confirmAction(
+    'Откатить бинарник sing-box к предыдущей сохранённой версии?',
+    'Откатить',
+    async () => {
+      rollbackCoreBtn.disabled = true;
+      const res = await api('/api/updates/core/rollback', { method: 'POST' });
+      rollbackCoreBtn.disabled = false;
+      if (res.status === 401) return showLogin('Сессия истекла');
+      if (res.ok) {
+        renderCoreMeta(res.data?.coreVersion, res.data?.coreRollback);
+        $('#core-update-result').hidden = true;
+        toast(res.data?.output || 'Ядро sing-box откачено');
+      } else {
+        toast(res.data?.error ?? 'Ошибка отката ядра');
+      }
+    },
+  );
 });
 
 
