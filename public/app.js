@@ -5,7 +5,7 @@ import { getOutbound } from './protocols.js';
 const $ = selector => document.querySelector(selector);
 const storageKey = 'kvn-route.project.v3';
 const legacyKeys = ['kvn-route.project.v2', 'kvn-route.project.v1', 'kvn-route.profiles.v1'];
-const typeLabel = { vless: 'VLESS', naive: 'NaiveProxy', socks: 'SOCKS5' };
+const typeLabel = { vless: 'VLESS', amneziawg: 'AmneziaWG', naive: 'NaiveProxy', socks: 'SOCKS5' };
 
 const ICONS = {
   copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 012-2h10"/></svg>',
@@ -17,7 +17,7 @@ const ICONS = {
 
 const connectionDialog = $('#connection-dialog');
 const connectionForm = $('#connection-form');
-const connectionFields = ['type', 'vlessLink', 'server', 'serverPort', 'username', 'password', 'tcpOnly', 'tlsServerName', 'tunIndex', 'tunAddress', 'tunMtu', 'tunPriority'];
+const connectionFields = ['type', 'vlessLink', 'awgConfig', 'server', 'serverPort', 'username', 'password', 'tcpOnly', 'tlsServerName', 'tunIndex', 'tunAddress', 'tunMtu', 'tunPriority'];
 const proxyDialog = $('#proxy-dialog');
 const proxyForm = $('#proxy-form');
 const proxyFields = ['connectionId', 'port', 'username', 'password'];
@@ -293,7 +293,8 @@ function renderConnType() {
   const type = connectionForm.elements.type.value;
   const isSocks = type === 'socks';
   $('#conn-vless').hidden = type !== 'vless';
-  $('#conn-manual').hidden = type === 'vless';
+  $('#conn-awg').hidden = type !== 'amneziawg';
+  $('#conn-manual').hidden = type === 'vless' || type === 'amneziawg';
   $('#conn-naive-extra').hidden = type !== 'naive';
   connectionForm.elements.tcpOnly.closest('.check-label').hidden = type !== 'socks';
   connectionForm.elements.tunIndex.closest('.field').hidden = isSocks;
@@ -303,7 +304,7 @@ function renderConnType() {
 function openConnection(connection) {
   editingConnection = connection?.id;
   const values = connection ? { ...connection, tunPriority: connection.tunPriority === 'auto' ? 'Авто' : connection.tunPriority } : {
-    type: 'vless', vlessLink: '', server: '', serverPort: 443, username: '', password: '', tcpOnly: false, tlsServerName: '',
+    type: 'vless', vlessLink: '', awgConfig: '', server: '', serverPort: 443, username: '', password: '', tcpOnly: false, tlsServerName: '',
     ...autoTun(),
   };
   for (const name of connectionFields) {
@@ -354,15 +355,15 @@ connectionForm.addEventListener('submit', event => {
   connection.id = editingConnection ?? crypto.randomUUID();
   connection.enabled = previous?.enabled ?? true;
   connection.name = $('#connection-name-input').value.trim();
-  if (connection.type === 'vless') {
+  if (connection.type === 'vless' || connection.type === 'amneziawg') {
     connection.server = '';
     connection.serverPort = 0;
     connection.username = connection.password = '';
     connection.tcpOnly = false;
     connection.tlsServerName = '';
-  } else {
-    connection.vlessLink = '';
   }
+  if (connection.type !== 'vless') connection.vlessLink = '';
+  if (connection.type !== 'amneziawg') connection.awgConfig = '';
   if (!connection.name) connection.name = deriveName(connection);
   connection.tunPriority = !connection.tunPriority || ['auto', 'авто'].includes(String(connection.tunPriority).toLowerCase()) ? 'auto' : Number(connection.tunPriority);
   if (connection.type === 'socks') {
@@ -390,7 +391,7 @@ $('#conn-seg').addEventListener('click', event => {
   const button = event.target.closest('button[data-type]');
   if (!button) return;
   connectionForm.elements.type.value = button.dataset.type;
-  if (connectionForm.elements.serverPort.value === '' && button.dataset.type !== 'vless') {
+  if (connectionForm.elements.serverPort.value === '' && button.dataset.type !== 'vless' && button.dataset.type !== 'amneziawg') {
     connectionForm.elements.serverPort.value = button.dataset.type === 'socks' ? 1080 : 443;
   }
   setSeg($('#conn-seg'), button.dataset.type);

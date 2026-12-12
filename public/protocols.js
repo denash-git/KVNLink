@@ -113,9 +113,101 @@ function parseVlessLink(value) {
   return { server: url.hostname, port, label, options: out };
 }
 
+function splitEndpoint(value) {
+  const trimmed = value.trim();
+  const bracket = /^\[([^\]]+)\]:(\d+)$/.exec(trimmed);
+  if (bracket) return { server: bracket[1], port: Number(bracket[2]) };
+  const idx = trimmed.lastIndexOf(':');
+  if (idx <= 0 || trimmed.indexOf(':') !== idx) return null;
+  return { server: trimmed.slice(0, idx).trim(), port: Number(trimmed.slice(idx + 1).trim()) };
+}
+
+function parseIntOpt(value, name) {
+  if (!/^-?\d+$/.test(value)) throw new Error(`Параметр ${name} должен быть целым числом.`);
+  return Number(value);
+}
+
+function parseHeaderParam(value, name) {
+  if (/^\d+$/.test(value)) return Number(value);
+  if (/^\d+-\d+$/.test(value)) return value;
+  throw new Error(`Некорректное значение ${name} в конфиге AmneziaWG.`);
+}
+
+function parseAmneziaWgConfig(text) {
+  if (typeof text !== 'string' || !text.trim()) throw new Error('Вставьте конфиг AmneziaWG 3.1.');
+  const iface = {};
+  const peer = {};
+  let section = '';
+  let peerCount = 0;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith(';')) continue;
+    const sec = /^\[([A-Za-z]+)\]$/.exec(trimmed);
+    if (sec) {
+      section = sec[1].toLowerCase();
+      if (section === 'peer') peerCount++;
+      continue;
+    }
+    const eq = trimmed.indexOf('=');
+    if (eq <= 0) continue;
+    const key = trimmed.slice(0, eq).trim().toLowerCase();
+    const val = trimmed.slice(eq + 1).trim();
+    if (section === 'interface') iface[key] = val;
+    else if (section === 'peer' && peerCount === 1) peer[key] = val;
+  }
+
+  if (!iface.privatekey || !iface.address) throw new Error('В секции [Interface] требуются PrivateKey и Address.');
+  if (!peer.publickey || !peer.endpoint) throw new Error('В секции [Peer] требуются PublicKey и Endpoint.');
+
+  const hasAwg3 = ['s3', 's4', 'i1', 'i2', 'i3', 'i4', 'i5', 'headerprotectionkey'].some(k => iface[k] !== undefined && iface[k] !== '');
+  if (!hasAwg3) throw new Error('Поддерживается только AmneziaWG 3.1 (требуются параметры S3/S4 или I1–I5).');
+
+  const ep = splitEndpoint(peer.endpoint);
+  if (!ep || !ep.server || !Number.isInteger(ep.port) || ep.port < 1 || ep.port > 65535) {
+    throw new Error('Укажите Endpoint в формате хост:порт.');
+  }
+
+  const address = iface.address.split(',').map(v => v.trim()).filter(Boolean);
+  if (!address.length) throw new Error('Укажите IP-адрес интерфейса в Address.');
+
+  const options = {
+    type: 'wireguard',
+    address,
+    private_key: iface.privatekey,
+  };
+  if (iface.mtu) options.mtu = parseIntOpt(iface.mtu, 'MTU');
+  for (const k of ['jc', 'jmin', 'jmax', 's1', 's2', 's3', 's4']) {
+    if (iface[k] !== undefined && iface[k] !== '') options[k] = parseIntOpt(iface[k], k.toUpperCase());
+  }
+  for (const k of ['h1', 'h2', 'h3', 'h4']) {
+    if (iface[k] !== undefined && iface[k] !== '') options[k] = parseHeaderParam(iface[k], k.toUpperCase());
+  }
+  for (const k of ['i1', 'i2', 'i3', 'i4', 'i5']) {
+    if (iface[k] !== undefined && iface[k] !== '') options[k] = iface[k];
+  }
+  if (iface.headerprotectionkey) options.header_protection_key = iface.headerprotectionkey;
+
+  const allowedIps = (peer.allowedips || '0.0.0.0/0').split(',').map(v => v.trim()).filter(Boolean);
+  const peerObj = {
+    address: ep.server,
+    port: ep.port,
+    public_key: peer.publickey,
+    ...(peer.presharedkey && { pre_shared_key: peer.presharedkey }),
+    allowed_ips: allowedIps,
+  };
+  if (peer.persistentkeepalive) {
+    const keepalive = parseIntOpt(peer.persistentkeepalive, 'PersistentKeepalive');
+    if (keepalive > 0) peerObj.persistent_keepalive_interval = keepalive;
+  }
+  options.peers = [peerObj];
+
+  return { server: ep.server, port: ep.port, label: '', options, endpoint: true };
+}
+
 export function getOutbound(profile) {
   const { type, server, serverPort: port, username, password } = profile;
   if (type === 'vless') return parseVlessLink(profile.vlessLink);
+  if (type === 'amneziawg') return parseAmneziaWgConfig(profile.awgConfig);
   if (type === 'custom') {
     const options = JSON.parse(profile.options);
     if (!options || Array.isArray(options) || typeof options.type !== 'string' || !/^[a-z][a-z0-9-]*$/.test(options.type)) {

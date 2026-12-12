@@ -227,7 +227,7 @@
             <div class="settings-card">
               <p class="about-text">
                 <strong>KVN Link</strong> — веб-конструктор и панель управления подключениями <code>sing-box</code> для роутеров Keenetic с Entware.
-                Поднимает VPN-туннели (VLESS, NaiveProxy, SOCKS5) и локальные SOCKS5-прокси, настраивает интерфейсы <code>OpkgTun*</code>
+                Поднимает VPN-туннели (VLESS, AmneziaWG 3.1, NaiveProxy, SOCKS5) и локальные SOCKS5-прокси, настраивает интерфейсы <code>OpkgTun*</code>
                 и применяет конфигурацию на роутере с проверкой и откатом при ошибке.
               </p>
               <div class="credits-list">
@@ -275,11 +275,13 @@
       <div class="modal-body">
         <div class="seg" id="conn-seg">
           <button type="button" data-type="vless" class="on">VLESS</button>
+          <button type="button" data-type="amneziawg">AmneziaWG 3.1</button>
           <button type="button" data-type="naive">NaiveProxy</button>
           <button type="button" data-type="socks">SOCKS5</button>
         </div>
         <input type="hidden" name="type" value="vless">
         <div class="field" id="conn-vless"><label>Ссылка VLESS</label><textarea name="vlessLink" spellcheck="false" placeholder="vless://…"></textarea></div>
+        <div class="field" id="conn-awg" hidden><label>Конфиг AmneziaWG 3.1</label><textarea name="awgConfig" spellcheck="false" placeholder="[Interface]&#10;PrivateKey = …&#10;S3 = …&#10;S4 = …&#10;[Peer]&#10;PublicKey = …&#10;Endpoint = …"></textarea></div>
         <div id="conn-manual" hidden>
           <div class="row-2">
             <div class="field"><label>Сервер</label><input name="server" placeholder="example.com" autocomplete="off"></div>

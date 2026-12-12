@@ -139,9 +139,10 @@ export function validateConnection(connection, others) {
   if (nameError) return nameError;
   let outbound;
   try { outbound = getOutbound(connection); } catch (error) {
-    return issue(connection.type === 'custom' ? 'options' : 'vlessLink', error instanceof SyntaxError ? 'Проверьте синтаксис JSON.' : error.message);
+    const field = connection.type === 'custom' ? 'options' : connection.type === 'amneziawg' ? 'awgConfig' : 'vlessLink';
+    return issue(field, error instanceof SyntaxError ? 'Проверьте синтаксис JSON.' : error.message);
   }
-  const remoteField = field => connection.type === 'custom' ? 'options' : connection.type === 'vless' ? 'vlessLink' : field;
+  const remoteField = field => connection.type === 'custom' ? 'options' : connection.type === 'vless' ? 'vlessLink' : connection.type === 'amneziawg' ? 'awgConfig' : field;
   if ((connection.type !== 'custom' || outbound.server !== undefined) && !parseServer(outbound.server)) return issue(remoteField('server'), 'Укажите домен или IP сервера без порта.');
   if ((connection.type !== 'custom' || outbound.port !== undefined) && !integerIn(outbound.port, 1, 65535)) return issue(remoteField('serverPort'), 'Укажите порт от 1 до 65535.');
   const tag = outboundTag(connection, outbound);
@@ -224,8 +225,8 @@ export function buildConfig(connections, proxies, target) {
     (endpoint ? endpoints : outbounds).push({
       ...options,
       tag,
-      ...(host !== undefined && { server: host }),
-      ...(port !== undefined && { server_port: port }),
+      ...(!endpoint && host !== undefined && { server: host }),
+      ...(!endpoint && port !== undefined && { server_port: port }),
       ...(domain && !options.domain_resolver && { domain_resolver: 'system-dns' }),
     });
     for (const key of protocolReferences(outbound)) {
