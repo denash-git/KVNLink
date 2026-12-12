@@ -13,6 +13,7 @@ export function buildTunScript(connections) {
 PATH=/opt/sbin:/opt/bin:/opt/usr/sbin:/opt/usr/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 setup_interface() {
+    /bin/ndmc -c "show interface $ndm" >/dev/null 2>&1 || /bin/ndmc -c "interface $ndm" || return 1
     /bin/ndmc -c "interface $ndm description \\"$name\\"" &&
     /bin/ndmc -c "interface $ndm security-level public" &&
     /bin/ndmc -c "interface $ndm ip address $address $mask" &&
