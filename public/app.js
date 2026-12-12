@@ -5,7 +5,7 @@ import { getOutbound } from './protocols.js';
 const $ = selector => document.querySelector(selector);
 const storageKey = 'kvn-route.project.v3';
 const legacyKeys = ['kvn-route.project.v2', 'kvn-route.project.v1', 'kvn-route.profiles.v1'];
-const typeLabel = { vless: 'VLESS', amneziawg: 'AmneziaWG', naive: 'NaiveProxy', socks: 'SOCKS5' };
+const typeLabel = { vless: 'VLESS', amneziawg: 'AmneziaWG', naive: 'Naive', socks: 'SOCKS5' };
 
 const ICONS = {
   copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 012-2h10"/></svg>',
