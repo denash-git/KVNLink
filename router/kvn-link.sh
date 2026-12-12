@@ -215,7 +215,8 @@ self_update() {
         [ -x "$lighttpd_service" ] && "$lighttpd_service" restart >/dev/null 2>&1 || die 'Cannot restart lighttpd.'
     fi
 
-    write_netfilter_hook || die 'Cannot install Keenetic netfilter hook.'
+    /opt/bin/kvn-link install-hooks || die 'Cannot install Keenetic netfilter hook.'
+    /opt/bin/kvn-link sync-policies </dev/null >/dev/null 2>&1 || :
     recover=
     echo "KVN Link updated to v$ver"
 }
@@ -232,6 +233,10 @@ write_netfilter_hook() {
 #!/bin/sh
 PATH=/opt/sbin:/opt/bin:/opt/usr/sbin:/opt/usr/bin:/usr/sbin:/usr/bin:/sbin:/bin
 [ "$type" = "iptables" ] && [ "$table" = "nat" ] || exit 0
+
+if [ -x /opt/bin/kvn-link ]; then
+    /opt/bin/kvn-link sync-policies --delay </dev/null >/dev/null 2>&1 &
+fi
 
 bin=/opt/bin/sing-box
 pidfile=/opt/var/run/sing-box.pid
@@ -261,6 +266,104 @@ KVN_NETFILTER_HOOK
     return 1
 }
 
+# Собирает список интерфейсов opkgtun*, которыми управляет KVN Link
+collect_managed_interfaces() {
+    {
+        if [ -f "$config" ] && [ -f "$tuns" ] && grep -Eq 'KVN_INTERFACES|/opt/etc/sing-box/config\.json' "$tuns"; then
+            jq -r '.inbounds[]? | select(.type == "tun") | .interface_name // empty' "$config" 2>/dev/null
+        fi
+        [ -r "$state/managed.interfaces" ] && cat "$state/managed.interfaces" 2>/dev/null
+    } | grep -E '^opkgtun[0-9]+$' | sort -u
+}
+
+# Синхронизирует маршруты по умолчанию для политик Keenetic с нашими OpkgTun*
+sync_policy_routes() (
+    delay=no
+    [ "${1:-}" = "--delay" ] && delay=yes
+
+    lock_dir=${KVN_LINK_POLICY_LOCK:-/tmp/kvn-link-policy.lock}
+    again_flag=${lock_dir}.again
+    if ! mkdir "$lock_dir" 2>/dev/null; then
+        old_pid=$(cat "$lock_dir/pid" 2>/dev/null)
+        case "$old_pid" in ''|*[!0-9]*) old_pid= ;; esac
+        if [ -n "$old_pid" ] && kill -0 "$old_pid" 2>/dev/null; then
+            : > "$again_flag" 2>/dev/null || :
+            return 0
+        fi
+        rm -rf "$lock_dir" 2>/dev/null
+        mkdir "$lock_dir" 2>/dev/null || return 0
+    fi
+    printf '%s\n' "$$" > "$lock_dir/pid" 2>/dev/null || :
+    trap 'rm -rf "$lock_dir" 2>/dev/null' EXIT HUP INT TERM
+
+    ndmc_bin=${KVN_LINK_NDMC:-/bin/ndmc}
+    [ -x "$ndmc_bin" ] || return 0
+
+    while :; do
+        [ "$delay" = yes ] && sleep 1
+        delay=yes
+
+        managed_tmp=$(mktemp /tmp/.kvn-managed.XXXXXX) || break
+        rc_tmp=$(mktemp /tmp/.kvn-rc.XXXXXX) || { rm -f "$managed_tmp"; break; }
+        collect_managed_interfaces > "$managed_tmp"
+
+        if [ -s "$managed_tmp" ] && "$ndmc_bin" -c 'show running-config' > "$rc_tmp" 2>/dev/null; then
+            actions=$(awk '
+                FILENAME == ARGV[1] {
+                    if ($1 ~ /^opkgtun[0-9]+$/) managed["OpkgTun" substr($1, 8)] = 1;
+                    next;
+                }
+                $1 == "interface" && $2 ~ /^OpkgTun[0-9]+$/ { iface_present[$2] = 1; next }
+                $1 == "ip" && $2 == "policy" && $3 != "" { policy = $3; next }
+                $1 == "!" { policy = ""; next }
+                policy != "" && $1 == "permit" && $2 == "global" && ($3 in managed) {
+                    want[policy SUBSEP $3] = 1;
+                    next;
+                }
+                $1 == "ip" && $2 == "route" && $3 == "default" {
+                    iface = ""; pol = "";
+                    for (i = 4; i <= NF; i++) {
+                        if ($i ~ /^OpkgTun[0-9]+$/) iface = $i;
+                        else if ($i ~ /^!.+/) pol = substr($i, 2);
+                    }
+                    if (iface != "" && pol != "" && (iface in managed)) have[pol SUBSEP iface] = 1;
+                }
+                END {
+                    for (k in want) {
+                        split(k, a, SUBSEP);
+                        if ((a[2] in iface_present) && !(k in have)) print "+", a[2], a[1];
+                    }
+                    for (k in have) {
+                        if (!(k in want)) {
+                            split(k, a, SUBSEP);
+                            print "-", a[2], a[1];
+                        }
+                    }
+                }
+            ' "$managed_tmp" "$rc_tmp")
+
+            if [ -n "$actions" ]; then
+                printf '%s\n' "$actions" | while IFS=' ' read -r op iface pol; do
+                    [ -n "$iface" ] && [ -n "$pol" ] || continue
+                    if [ "$op" = "+" ]; then
+                        "$ndmc_bin" -c "ip route default $iface !$pol" >/dev/null 2>&1
+                    elif [ "$op" = "-" ]; then
+                        "$ndmc_bin" -c "no ip route default $iface !$pol" >/dev/null 2>&1
+                    fi
+                done
+                "$ndmc_bin" -c 'system configuration save' >/dev/null 2>&1 || :
+            fi
+        fi
+
+        rm -f "$managed_tmp" "$rc_tmp"
+        if [ -e "$again_flag" ]; then
+            rm -f "$again_flag" 2>/dev/null
+            continue
+        fi
+        break
+    done
+)
+
 default_wan() {
     ip -4 route show table main default | awk '$1 == "default" {
         metric=0; dev=""; via="";
@@ -280,12 +383,7 @@ prepare_router_config() {
 
     ip -o -4 addr show > "$work/addrs" || die 'Cannot read IPv4 addresses. Install ip-full in Entware.'
 
-    : > "$work/managed"
-    if [ -f "$config" ] && [ -f "$tuns" ] && grep -Eq 'KVN_INTERFACES|/opt/etc/sing-box/config\.json' "$tuns"; then
-        jq -r '.inbounds[]? | select(.type == "tun") | .interface_name' "$config" > "$work/managed" || die 'Cannot read installed OpkgTun configuration.'
-    fi
-    [ -r "$state/managed.interfaces" ] && cat "$state/managed.interfaces" >> "$work/managed"
-    grep -E '^opkgtun[0-9]+$' "$work/managed" | sort -u > "$work/managed.uniq" && mv "$work/managed.uniq" "$work/managed"
+    collect_managed_interfaces > "$work/managed"
 
     jq -r '.inbounds[]? | select(.type == "tun") | .interface_name' "$candidate_config" | sort -u > "$work/requested-names"
     : > "$work/keep-interfaces"
@@ -400,6 +498,7 @@ apply_staged() {
     mkdir -p "$state" 2>/dev/null
     cp "$work/keep-interfaces" "$state/managed.interfaces" 2>/dev/null || true
     write_netfilter_hook || die 'Cannot install Keenetic netfilter hook.'
+    sync_policy_routes || :
     recover=
     echo 'Configuration applied.'
 }
@@ -438,5 +537,6 @@ case "$1" in
     apply) lock; apply_bundle "${2:-}" ;;
     apply-dir) lock; apply_dir "${2:-}" ;;
     install-hooks) write_netfilter_hook || die 'Cannot install Keenetic netfilter hook.' ;;
-    *) die "Usage: $0 {check [vX.Y.Z]|update [vX.Y.Z]|self-update [ref]|rollback-core|apply bundle.tar|apply-dir dir|install-hooks}" ;;
+    sync-policies) sync_policy_routes "${2:-}" ;;
+    *) die "Usage: $0 {check [vX.Y.Z]|update [vX.Y.Z]|self-update [ref]|rollback-core|apply bundle.tar|apply-dir dir|install-hooks|sync-policies [--delay]}" ;;
 esac

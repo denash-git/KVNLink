@@ -28,12 +28,7 @@ curl -Ls "https://raw.githubusercontent.com/denash-git/KVNLink/main/router/insta
 
 ## Политики подключений Keenetic
 
-Если нужно направить всё устройство целиком через `OpkgTun*` через стандартную политику подключений Keenetic («Приоритеты подключений»), после добавления интерфейса в политику при отсутствии интернета добавьте для неё маршрут по умолчанию через CLI роутера (пример для `Policy0` и `OpkgTun9`):
-
-```sh
-ndmc -c "ip route default OpkgTun9 !Policy0"
-ndmc -c "system configuration save"
-```
+Для направления устройств целиком через `OpkgTun*` используйте стандартные политики подключений Keenetic («Приоритеты подключений»). При настройке или смене `OpkgTun*` в политике KVN Link автоматически восстанавливает `MASQUERADE` и прописывает маршрут по умолчанию (`ip route default OpkgTunN !PolicyX`) через хук `/opt/etc/ndm/netfilter.d/99-kvn-link.sh`.
 
 ## Благодарность
 
