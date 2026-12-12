@@ -31,14 +31,14 @@ setup_network() {
         return 1
     fi
     sysctl -w "net.ipv4.conf.$iface.rp_filter=0" >/dev/null &&
-    { iptables -t nat -C POSTROUTING -o "$iface" -m comment --comment kvn-link -j MASQUERADE 2>/dev/null ||
-      iptables -t nat -A POSTROUTING -o "$iface" -m comment --comment kvn-link -j MASQUERADE; }
+    { iptables -t nat -C POSTROUTING -o "$iface" -j MASQUERADE 2>/dev/null ||
+      iptables -t nat -A POSTROUTING -o "$iface" -j MASQUERADE; }
 }
 
 down_interface() {
-    if iptables -t nat -C POSTROUTING -o "$iface" -m comment --comment kvn-link -j MASQUERADE 2>/dev/null; then
-        iptables -t nat -D POSTROUTING -o "$iface" -m comment --comment kvn-link -j MASQUERADE || return 1
-    fi
+    while iptables -t nat -C POSTROUTING -o "$iface" -j MASQUERADE 2>/dev/null; do
+        iptables -t nat -D POSTROUTING -o "$iface" -j MASQUERADE || return 1
+    done
     /bin/ndmc -c "interface $ndm down"
 }
 
