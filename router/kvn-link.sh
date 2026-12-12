@@ -124,8 +124,10 @@ release() {
     archive="sing-box-${tag#v}-linux-$suffix.tar.gz"
     url="$downloads/$tag/$archive"
     digest=$(printf '%s' "$metadata" | jq -er --arg name "$archive" --arg url "$url" \
-        '.assets[] | select(.name == $name and .browser_download_url == $url and .state == "uploaded") | .digest | select(type == "string" and test("^sha256:[a-f0-9]{64}$"))') ||
+        '.assets[] | select(.name == $name and .browser_download_url == $url and .state == "uploaded") | .digest // empty') ||
         die "No verified sing-box-lx asset in the release: $archive"
+    printf '%s\n' "$digest" | grep -Eq '^sha256:[a-f0-9]{64}$' ||
+        die "Invalid SHA-256 digest for release asset: $archive"
 }
 
 save_file() {

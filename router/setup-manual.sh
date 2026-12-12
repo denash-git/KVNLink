@@ -66,7 +66,7 @@ if ! /opt/sbin/lighttpd -t -f /opt/etc/lighttpd/lighttpd.conf >/dev/null 2>&1; t
 fi
 [ -z "$dropin_bak" ] || rm -f "$dropin_bak"
 
-if [ ! -x /opt/bin/sing-box ]; then
+if [ ! -x /opt/bin/sing-box ] || ! /opt/bin/sing-box version 2>/dev/null | grep -q '\-lx\.'; then
     echo '==> Installing sing-box-lx core...'
     /opt/bin/kvn-link update || echo 'WARNING: sing-box-lx not installed. Run later: /opt/bin/kvn-link update'
 fi

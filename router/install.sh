@@ -98,7 +98,7 @@ if ! /opt/sbin/lighttpd -t -f /opt/etc/lighttpd/lighttpd.conf >/dev/null 2>&1; t
     exit 1
 fi
 
-if [ ! -x /opt/bin/sing-box ]; then
+if [ ! -x /opt/bin/sing-box ] || ! /opt/bin/sing-box version 2>/dev/null | grep -q '\-lx\.'; then
     echo '==> Installing sing-box-lx core...'
     /opt/bin/kvn-link update || echo 'WARNING: Could not install sing-box-lx automatically. Run: /opt/bin/kvn-link update'
 fi

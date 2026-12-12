@@ -32,7 +32,11 @@ read_body() {
         ''|*[!0-9]*) return 0 ;;
         0) return 0 ;;
     esac
-    head -c "$CONTENT_LENGTH" 2>/dev/null
+    if head -c 0 </dev/null >/dev/null 2>&1; then
+        head -c "$CONTENT_LENGTH" 2>/dev/null
+    else
+        dd bs=1 count="$CONTENT_LENGTH" 2>/dev/null
+    fi
 }
 
 read_settings() {
@@ -69,30 +73,36 @@ detect_rci_url() {
         printf '%s' "${KVN_LINK_RCI_URL%/}"
         return 0
     fi
-    port=$(/bin/ndmc -c 'show ip http' 2>/dev/null | awk '$1 == "port" && $2 ~ /^[0-9]+$/ { print $2; exit }')
-    [ -n "$port" ] || port=80
-    printf 'http://127.0.0.1:%s' "$port"
+    http_cfg=$(curl -sS --connect-timeout 2 --max-time 3 http://127.0.0.1:79/rci/show/sc/ip/http 2>/dev/null)
+    port=$(printf '%s' "$http_cfg" | jq -r '.port // 80' 2>/dev/null)
+    case "$port" in ''|*[!0-9]*) port=80 ;; esac
+    printf 'http://%s:%s' "$lan" "$port"
 }
 
 auth_keenetic() {
     login=$1
     password=$2
     rci=$(detect_rci_url)
-    hdr=$(mktemp "$run_dir/rci.XXXXXX") || return 2
-    if ! curl -sS -o /dev/null -D "$hdr" --connect-timeout 3 --max-time 5 "$rci/auth"; then
-        rm -f "$hdr"
+    cj=$(mktemp "$run_dir/rci.cj.XXXXXX") || return 2
+    hdr=$(mktemp "$run_dir/rci.hdr.XXXXXX") || { rm -f "$cj"; return 2; }
+    if ! curl -sSk -o /dev/null -c "$cj" -D "$hdr" --connect-timeout 3 --max-time 5 "$rci/auth"; then
+        rm -f "$cj" "$hdr"
         return 2
     fi
     realm=$(awk -F': ' 'tolower($1)=="x-ndm-realm"{gsub(/\r/,"",$2); print $2; exit}' "$hdr")
     challenge=$(awk -F': ' 'tolower($1)=="x-ndm-challenge"{gsub(/\r/,"",$2); print $2; exit}' "$hdr")
     rm -f "$hdr"
-    [ -n "$realm" ] && [ -n "$challenge" ] || return 2
+    if [ -z "$realm" ] || [ -z "$challenge" ]; then
+        rm -f "$cj"
+        return 2
+    fi
 
     md5=$(printf '%s:%s:%s' "$login" "$realm" "$password" | md5sum | awk '{print $1}')
     sha=$(printf '%s%s' "$challenge" "$md5" | sha256sum | awk '{print $1}')
     payload=$(jq -nc --arg l "$login" --arg p "$sha" '{login:$l, password:$p}')
-    code=$(curl -sS -o /dev/null -w '%{http_code}' --connect-timeout 3 --max-time 5 \
-        -H 'Content-Type: application/json' -d "$payload" "$rci/auth") || return 2
+    code=$(curl -sSk -o /dev/null -w '%{http_code}' -b "$cj" --connect-timeout 3 --max-time 5 \
+        -H 'Content-Type: application/json' -d "$payload" "$rci/auth") || { rm -f "$cj"; return 2; }
+    rm -f "$cj"
     [ "$code" = 200 ]
 }
 
@@ -200,7 +210,7 @@ maybe_auto_update() {
         if [ "$upd" = true ] && [ -n "$lat" ] && [ -x "$kvn_cli" ]; then
             "$kvn_cli" self-update "v$lat" >/dev/null 2>&1
         fi
-    ) >/dev/null 2>&1 &
+    ) </dev/null >/dev/null 2>&1 &
 }
 
 route=${REQUEST_URI%%\?*}
@@ -240,7 +250,7 @@ case "$REQUEST_METHOD:$route" in
         rc=$?
         [ "$rc" -eq 2 ] && json_reply '502 Bad Gateway' '{"error":"Нет связи с роутером Keenetic"}'
         [ "$rc" -ne 0 ] && json_reply '401 Unauthorized' '{"error":"Неверный логин или пароль"}'
-        sid=$(dd if=/dev/urandom bs=16 count=1 2>/dev/null | od -tx1 -An | tr -d ' \n')
+        sid=$(dd if=/dev/urandom bs=16 count=1 2>/dev/null | md5sum | awk '{print $1}')
         [ "${#sid}" -eq 32 ] || json_reply '500 Internal Server Error' '{"error":"Не удалось создать сессию"}'
         exp=$(($(date +%s) + SESSION_TTL))
         printf '%s\n%s\n' "$login" "$exp" > "$sessions_dir/$sid"
