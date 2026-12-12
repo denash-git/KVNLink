@@ -294,8 +294,25 @@
             <div class="field"><label>Логин <span class="opt">· необязательно</span></label><input name="username" autocomplete="off" placeholder="—"></div>
             <div class="field"><label>Пароль <span class="opt">· необязательно</span></label><input name="password" type="password" autocomplete="new-password" placeholder="—"></div>
           </div>
-          <label class="check-label"><input name="tcpOnly" type="checkbox"> Только TCP</label>
-          <div class="field" id="conn-socks-detour" hidden><label>Через VPN <span class="opt">· необязательно</span></label><select name="detourId"></select></div>
+          <div id="conn-socks-extra" hidden>
+            <div class="field"><label>Через VPN <span class="opt">· необязательно</span></label><select name="detourId"></select></div>
+            <div class="switch-list">
+              <div class="switch-row">
+                <div class="switch-info">
+                  <strong>Только TCP</strong>
+                  <span>Отключить проброс UDP через SOCKS5</span>
+                </div>
+                <label class="toggle"><input name="tcpOnly" type="checkbox" role="switch" aria-label="Только TCP"><i></i></label>
+              </div>
+              <div class="switch-row">
+                <div class="switch-info">
+                  <strong>Зарегистрировать OpkgTun</strong>
+                  <span>Создать интерфейс Keenetic для маршрутизации устройств</span>
+                </div>
+                <label class="toggle"><input name="socksTun" type="checkbox" role="switch" aria-label="Зарегистрировать OpkgTun"><i></i></label>
+              </div>
+            </div>
+          </div>
           <div class="field" id="conn-naive-extra" hidden><label>Имя сервера для TLS <span class="opt">· необязательно</span></label><input name="tlsServerName" autocomplete="off" placeholder="По умолчанию как сервер"></div>
         </div>
         <div class="field"><label>Интерфейс OpkgTun <span class="opt">· назначается сам</span></label><input name="tunIndex" type="number" min="0" max="99999999"></div>

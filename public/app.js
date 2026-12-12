@@ -17,7 +17,7 @@ const ICONS = {
 
 const connectionDialog = $('#connection-dialog');
 const connectionForm = $('#connection-form');
-const connectionFields = ['type', 'vlessLink', 'awgConfig', 'server', 'serverPort', 'username', 'password', 'tcpOnly', 'detourId', 'tlsServerName', 'tunIndex', 'tunAddress', 'tunMtu', 'tunPriority'];
+const connectionFields = ['type', 'vlessLink', 'awgConfig', 'server', 'serverPort', 'username', 'password', 'tcpOnly', 'socksTun', 'detourId', 'tlsServerName', 'tunIndex', 'tunAddress', 'tunMtu', 'tunPriority'];
 const proxyDialog = $('#proxy-dialog');
 const proxyForm = $('#proxy-form');
 const proxyFields = ['connectionId', 'port', 'username', 'password'];
@@ -149,7 +149,7 @@ function pickAvailable(values, start, max) {
 }
 
 function autoTun(excludeId) {
-  const others = project.connections.filter(c => c.id !== excludeId);
+  const others = project.connections.filter(c => c.id !== excludeId && hasTun(c));
   const tunIndex = pickAvailable(others.map(c => c.tunIndex), 10, 99999999);
   return { tunIndex, tunAddress: nextTunAddress(others, tunIndex), tunMtu: 1400, tunPriority: 'Авто' };
 }
@@ -261,7 +261,8 @@ function vpnRow(connection) {
 
   const addr = makeElement('span', 'row-addr', connInfo(connection));
   const detourTarget = connection.detourId && project.connections.find(c => c.id === connection.detourId);
-  const tun = makeElement('span', 'row-tun', hasTun(connection) ? interfaceName(connection.tunIndex) : (detourTarget ? `→ ${detourTarget.name}` : ''));
+  const tunText = [hasTun(connection) ? interfaceName(connection.tunIndex) : '', detourTarget ? `→ ${detourTarget.name}` : ''].filter(Boolean).join(' · ');
+  const tun = makeElement('span', 'row-tun', tunText);
 
   const meta = makeElement('div', 'row-meta');
   const proxies = makeElement('div', 'row-proxies');
@@ -311,14 +312,14 @@ function setSeg(container, value) {
 function renderConnType() {
   const type = connectionForm.elements.type.value;
   const isSocks = type === 'socks';
+  const showTun = !isSocks || connectionForm.elements.socksTun.checked;
   $('#conn-vless').hidden = type !== 'vless';
   $('#conn-awg').hidden = type !== 'amneziawg';
   $('#conn-manual').hidden = type === 'vless' || type === 'amneziawg';
   $('#conn-naive-extra').hidden = type !== 'naive';
-  $('#conn-socks-detour').hidden = type !== 'socks';
-  connectionForm.elements.tcpOnly.closest('.check-label').hidden = type !== 'socks';
-  connectionForm.elements.tunIndex.closest('.field').hidden = isSocks;
-  connectionForm.querySelector('.advanced').hidden = isSocks;
+  $('#conn-socks-extra').hidden = !isSocks;
+  connectionForm.elements.tunIndex.closest('.field').hidden = !showTun;
+  connectionForm.querySelector('.advanced').hidden = !showTun;
 }
 
 function openConnection(connection) {
@@ -330,8 +331,13 @@ function openConnection(connection) {
     const status = isConnectionEnabled(item) ? '' : ' (отключён)';
     detourSelect.add(new Option(`${item.name} · ${typeLabel[item.type] ?? item.type}${status}`, item.id));
   }
-  const values = connection ? { detourId: '', ...connection, tunPriority: connection.tunPriority === 'auto' ? 'Авто' : connection.tunPriority } : {
-    type: 'vless', vlessLink: '', awgConfig: '', server: '', serverPort: 443, username: '', password: '', tcpOnly: false, detourId: '', tlsServerName: '',
+  const hasExistingTun = connection && hasTun(connection);
+  const values = connection ? {
+    detourId: '', socksTun: false, ...connection,
+    ...(hasExistingTun ? {} : autoTun(connection.id)),
+    tunPriority: !hasExistingTun || connection.tunPriority === 'auto' ? 'Авто' : connection.tunPriority,
+  } : {
+    type: 'vless', vlessLink: '', awgConfig: '', server: '', serverPort: 443, username: '', password: '', tcpOnly: false, socksTun: false, detourId: '', tlsServerName: '',
     ...autoTun(),
   };
   for (const name of connectionFields) {
@@ -340,11 +346,12 @@ function openConnection(connection) {
     else element.value = values[name] ?? (element.type === 'number' ? '' : '');
   }
   connectionForm.elements.type.value = values.type;
-  lastAutoTunAddress = !connection || values.tunAddress === `172.16.${100 + values.tunIndex}.1/30` ? values.tunAddress : '';
+  lastAutoTunAddress = !hasExistingTun || values.tunAddress === `172.16.${100 + values.tunIndex}.1/30` ? values.tunAddress : '';
   setSeg($('#conn-seg'), values.type);
   renderConnType();
   $('#connection-title').textContent = connection?.name || 'Новое подключение';
   $('#connection-name-input').value = connection?.name || '';
+  connectionForm.querySelector('button[type="submit"]').textContent = editingConnection ? 'Сохранить' : 'Создать';
   $('#delete-connection').hidden = !editingConnection;
   $('#connection-error').hidden = true;
   clearErrors(connectionForm);
@@ -394,12 +401,14 @@ connectionForm.addEventListener('submit', event => {
   if (connection.type !== 'amneziawg') connection.awgConfig = '';
   if (!connection.name) connection.name = deriveName(connection);
   connection.tunPriority = !connection.tunPriority || ['auto', 'авто'].includes(String(connection.tunPriority).toLowerCase()) ? 'auto' : Number(connection.tunPriority);
-  if (connection.type === 'socks') {
+  if (!hasTun(connection)) {
     connection.tunIndex = 0;
     connection.tunAddress = '';
     connection.tunMtu = 0;
-  } else {
+  }
+  if (connection.type !== 'socks') {
     connection.detourId = '';
+    connection.socksTun = false;
   }
   const error = validateConnection(connection, project.connections.filter(c => c.id !== connection.id));
   if (error) return reportError(connectionForm, error);
@@ -425,6 +434,18 @@ $('#conn-seg').addEventListener('click', event => {
     connectionForm.elements.serverPort.value = button.dataset.type === 'socks' ? 1080 : 443;
   }
   setSeg($('#conn-seg'), button.dataset.type);
+  renderConnType();
+});
+
+connectionForm.elements.socksTun.addEventListener('change', () => {
+  if (connectionForm.elements.socksTun.checked && !connectionForm.elements.tunAddress.value.trim()) {
+    const defaults = autoTun(editingConnection);
+    connectionForm.elements.tunIndex.value = defaults.tunIndex;
+    connectionForm.elements.tunAddress.value = defaults.tunAddress;
+    connectionForm.elements.tunMtu.value = defaults.tunMtu;
+    connectionForm.elements.tunPriority.value = defaults.tunPriority;
+    lastAutoTunAddress = defaults.tunAddress;
+  }
   renderConnType();
 });
 
@@ -465,6 +486,7 @@ function openProxy(proxy) {
     select.replaceChildren(new Option('Нет доступных VPN', ''));
     select.disabled = true;
     submit.disabled = true;
+    submit.textContent = 'Создать';
     proxyForm.elements.port.value = autoPort();
     proxyForm.elements.username.value = '';
     proxyForm.elements.password.value = '';
@@ -479,6 +501,7 @@ function openProxy(proxy) {
   }
   select.disabled = false;
   submit.disabled = false;
+  submit.textContent = editingProxy ? 'Сохранить' : 'Создать';
   select.replaceChildren(...project.connections.map(c => new Option(`${c.name} · ${typeLabel[c.type]}`, c.id)));
   proxyForm.elements.port.value = proxy?.port ?? autoPort();
   proxyForm.elements.username.value = proxy?.username ?? '';

@@ -249,7 +249,7 @@ prepare_router_config() {
     cp "$work/requested-names" "$work/keep-interfaces" 2>/dev/null || :
     project_file=${KVN_LINK_PROJECT_FILE:-/opt/etc/kvn-link/project.json}
     if [ -r "$project_file" ]; then
-        jq -r '.connections[]? | select(.type != "socks" and .tunIndex != null) | "opkgtun\(.tunIndex)"' "$project_file" >> "$work/keep-interfaces" 2>/dev/null || :
+        jq -r '.connections[]? | select((.type != "socks" or .socksTun == true) and .tunIndex != null) | "opkgtun\(.tunIndex)"' "$project_file" >> "$work/keep-interfaces" 2>/dev/null || :
     fi
     sort -u "$work/keep-interfaces" > "$work/keep.uniq" && mv "$work/keep.uniq" "$work/keep-interfaces"
 

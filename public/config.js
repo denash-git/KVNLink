@@ -63,7 +63,7 @@ export function newId() {
 export const outboundTag = (connection, outbound = getOutbound(connection)) =>
   (connection.type === 'custom' && outbound.options.tag) || connection.tag || `connection-${connection.id}`;
 
-export const hasTun = connection => connection.type !== 'socks';
+export const hasTun = connection => connection.type !== 'socks' || Boolean(connection.socksTun);
 export const isConnectionEnabled = connection => connection?.enabled !== false;
 
 function protocolReferences({ options }) {
@@ -177,16 +177,17 @@ export function validateConnection(connection, others) {
 
   if (hasTun(connection)) {
     if (!integerIn(connection.tunIndex, 0, 99999999)) return issue('tunIndex', 'Укажите целый номер интерфейса от 0 до 99999999.');
-    if (others.some(other => other.tunIndex === connection.tunIndex)) return issue('tunIndex', `${interfaceName(connection.tunIndex)} уже занят.`);
+    if (others.some(other => hasTun(other) && other.tunIndex === connection.tunIndex)) return issue('tunIndex', `${interfaceName(connection.tunIndex)} уже занят.`);
 
     const cidr = parseCidr(connection.tunAddress);
     if (!cidr) return issue('tunAddress', 'Введите IPv4 в формате CIDR, например 172.16.100.1/30.');
     if (cidr.end - cidr.start > 1 && (cidr.number === cidr.start || cidr.number === cidr.end)) {
       return issue('tunAddress', 'Выберите адрес узла внутри подсети.');
     }
-    if (others.some(({ tunAddress }) => {
-      const other = parseCidr(tunAddress);
-      return other && other.start <= cidr.end && cidr.start <= other.end;
+    if (others.some(other => {
+      if (!hasTun(other)) return false;
+      const net = parseCidr(other.tunAddress);
+      return net && net.start <= cidr.end && cidr.start <= net.end;
     })) return issue('tunAddress', 'Эта подсеть пересекается с подсетью другого интерфейса.');
     if (!integerIn(connection.tunMtu, 576, 65535)) return issue('tunMtu', 'Укажите MTU от 576 до 65535.');
     if (connection.tunPriority !== 'auto' && !integerIn(connection.tunPriority, 1, 65534)) return issue('tunPriority', 'Выберите «Авто» или укажите число от 1 до 65534.');
@@ -208,7 +209,7 @@ export function validateProxy(proxy, others, connections) {
 }
 
 export function nextTunAddress(connections, tunIndex) {
-  const taken = connections.map(connection => parseCidr(connection.tunAddress)).filter(Boolean);
+  const taken = connections.filter(hasTun).map(connection => parseCidr(connection.tunAddress)).filter(Boolean);
   const free = value => {
     const network = parseCidr(value);
     return !taken.some(other => other.start <= network.end && network.start <= other.end);
@@ -386,12 +387,13 @@ export function importRouterConfig(config, s40tunsText = '') {
       });
       tagToConnId.set(item.tag, id);
     } else if (item.type === 'socks') {
+      const hasSocksTun = Boolean(tunInb);
       connections.push({
         id, name, type: 'socks', enabled: true,
         server: item.server ?? '', serverPort: item.server_port ?? 1080,
         username: item.username ?? '', password: item.password ?? '',
-        tcpOnly: item.network === 'tcp', tlsServerName: '', detourId: '',
-        tunIndex: 0, tunAddress: '', tunMtu: 0, tunPriority: 'auto',
+        tcpOnly: item.network === 'tcp', socksTun: hasSocksTun, tlsServerName: '', detourId: '',
+        ...(hasSocksTun ? tunFields : { tunIndex: 0, tunAddress: '', tunMtu: 0, tunPriority: 'auto' }),
       });
       tagToConnId.set(item.tag, id);
       if (item.detour) rawDetours.set(id, item.detour);
