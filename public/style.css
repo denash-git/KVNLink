@@ -419,7 +419,8 @@ pre::-webkit-scrollbar-track { background: transparent; }
 
 /* Тост */
 .toast {
-  position: fixed; z-index: 60; right: 18px; bottom: 18px; padding: 11px 16px;
+  position: fixed; z-index: 60; left: 50%; bottom: 20px; transform: translateX(-50%);
+  max-width: calc(100vw - 32px); padding: 11px 18px; text-align: center;
   border-radius: var(--radius-md); background: var(--bg-elev); color: var(--text);
   border: 1px solid var(--border-accent); font-size: 13px; box-shadow: 0 12px 40px rgba(0,0,0,.4);
 }
