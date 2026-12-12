@@ -863,7 +863,7 @@ coreActionBtn.addEventListener('click', async () => {
   const info = res.data;
   latestCoreVersion = info.latest || '';
   coreUpdateReady = !info.current || Boolean(info.hasUpdate);
-  setActionButton(coreActionBtn, coreUpdateReady, info.current ? 'Обновить' : 'Установить');
+  setActionButton(coreActionBtn, coreUpdateReady, coreUpdateReady ? (info.current ? 'Обновить' : 'Установить') : 'Проверить');
   const statusText = !info.current
     ? `Ядро не установлено · доступна v${info.latest}`
     : info.hasUpdate
