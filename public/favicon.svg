@@ -1,7 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
-  <rect x="1" y="1" width="30" height="30" rx="8" fill="#14223a" stroke="#254779" stroke-width="1.5"/>
-  <path d="M9.6 16H13m0 0C16.8 16 17.4 9.5 21.4 9.5M13 16C16.8 16 17.4 22.5 21.4 22.5" stroke="#85b4f5" stroke-width="2.4" stroke-linecap="round"/>
-  <circle cx="7.4" cy="16" r="2.6" fill="#478df3"/>
-  <circle cx="23.6" cy="9.5" r="2.6" fill="#4ade80"/>
-  <circle cx="23.6" cy="22.5" r="2.5" stroke="#85b4f5" stroke-width="2.2"/>
+  <defs>
+    <linearGradient id="kvn-route" x1="5" y1="7" x2="26" y2="25" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0d2247"/>
+      <stop offset="55%" stop-color="#17448f"/>
+      <stop offset="100%" stop-color="#2769cf"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="30" height="30" rx="8" fill="#ffffff" stroke="#d4deee" stroke-width="1.25"/>
+  <path d="M9.6 16H13m0 0C16.8 16 17.4 9.5 21.4 9.5M13 16C16.8 16 17.4 22.5 21.4 22.5" stroke="url(#kvn-route)" stroke-width="2.5" stroke-linecap="round"/>
+  <circle cx="7.4" cy="16" r="2.7" fill="#0d2247"/>
+  <circle cx="23.6" cy="9.5" r="2.7" fill="#17448f"/>
+  <circle cx="23.6" cy="22.5" r="2.5" stroke="#2769cf" stroke-width="2.2" fill="#ffffff"/>
 </svg>
