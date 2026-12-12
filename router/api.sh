@@ -69,6 +69,37 @@ core_has_rollback() {
     [ -x /opt/var/lib/kvn-link/sing-box.previous ] && echo true || echo false
 }
 
+managed_tuns_list() {
+    [ -r /opt/etc/sing-box/config.json ] && jq -r '.inbounds[]? | select(.type == "tun") | .interface_name' /opt/etc/sing-box/config.json 2>/dev/null
+    [ -r /opt/var/lib/kvn-link/managed.interfaces ] && cat /opt/var/lib/kvn-link/managed.interfaces 2>/dev/null
+    [ -r "$project_file" ] && jq -r '.connections[]? | select((.type != "socks" or .socksTun == true) and .tunIndex != null) | "opkgtun\(.tunIndex)"' "$project_file" 2>/dev/null
+}
+
+system_tuns_json() {
+    managed=$(managed_tuns_list)
+    ndm_tuns=$(/bin/ndmc -c 'show running-config' 2>/dev/null | awk '$1 == "interface" && tolower($2) ~ /^opkgtun[0-9]+$/ { print tolower($2) }')
+    link_tuns=$(ip -o link show 2>/dev/null | awk -F ': ' '{ n=tolower($2); sub(/@.*/, "", n); if (n ~ /^opkgtun[0-9]+$/) print n }')
+    out=$(printf '%s\n%s\n' "$ndm_tuns" "$link_tuns" | sort -u | while IFS= read -r n; do
+        [ -n "$n" ] || continue
+        printf '%s\n' "$managed" | grep -Fqx "$n" || printf '%s\n' "${n#opkgtun}"
+    done | jq -Rsc 'split("\n") | map(select(length > 0) | tonumber)' 2>/dev/null)
+    [ -n "$out" ] || out='[]'
+    printf '%s' "$out"
+}
+
+system_subnets_json() {
+    managed=$(managed_tuns_list)
+    out=$({
+        ip -o -4 addr show 2>/dev/null | awk '$3 == "inet" { n=tolower($2); sub(/@.*/, "", n); a=$4; if (index(a, "/") == 0) a=a "/32"; print n, a; if ($5 == "peer" && $6 ~ "^[0-9.]+(/[0-9]+)?$") { p=$6; if (index(p, "/") == 0) p=p "/32"; print n, p } }'
+        ip -o -4 route show table main 2>/dev/null | awk '$1 ~ "^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+(/[0-9]+)?$" { for (i=2; i<NF; i++) if ($i=="dev") { r=$1; if (index(r, "/") == 0) r=r "/32"; print tolower($(i+1)), r } }'
+    } | while read -r dev cidr; do
+        [ -n "$dev" ] && [ -n "$cidr" ] || continue
+        printf '%s\n' "$managed" | grep -Fqx "$dev" || printf '%s\n' "$cidr"
+    done | sort -u | jq -Rsc 'split("\n") | map(select(length > 0))' 2>/dev/null)
+    [ -n "$out" ] || out='[]'
+    printf '%s' "$out"
+}
+
 detect_lan_ip() {
     dev=${KVN_LINK_LAN_DEVICE:-${KVN_ROUTE_LAN_DEVICE:-br0}}
     ip -o -4 addr show dev "$dev" 2>/dev/null | awk '$3=="inet" && / scope global/ && !/ secondary / {
@@ -282,16 +313,18 @@ user=$(current_user) || json_reply '401 Unauthorized' '{"error":"Требует�
 
 case "$REQUEST_METHOD:$route" in
     GET:/project)
+        sys_tuns=$(system_tuns_json)
+        sys_nets=$(system_subnets_json)
         if [ -r "$project_file" ]; then
-            payload=$(jq -c --argjson p "$pending" '{project: ., pendingApply: $p}' "$project_file" 2>/dev/null) || payload='{"project":null,"pendingApply":false}'
+            payload=$(jq -c --argjson p "$pending" --argjson st "$sys_tuns" --argjson sn "$sys_nets" '{project: ., pendingApply: $p, systemTuns: $st, systemSubnets: $sn}' "$project_file" 2>/dev/null) || payload='{"project":null,"pendingApply":false}'
             json_reply '200 OK' "$payload"
         elif [ -r /opt/etc/sing-box/config.json ]; then
             tuns_txt=""
             [ -r /opt/etc/init.d/S40tuns ] && tuns_txt=$(cat /opt/etc/init.d/S40tuns 2>/dev/null)
-            payload=$(jq -c --argjson p "$pending" --arg t "$tuns_txt" '{project: null, pendingApply: $p, existingRouter: {config: ., s40tuns: $t}}' /opt/etc/sing-box/config.json 2>/dev/null) || payload='{"project":null,"pendingApply":false}'
+            payload=$(jq -c --argjson p "$pending" --arg t "$tuns_txt" --argjson st "$sys_tuns" --argjson sn "$sys_nets" '{project: null, pendingApply: $p, systemTuns: $st, systemSubnets: $sn, existingRouter: {config: ., s40tuns: $t}}' /opt/etc/sing-box/config.json 2>/dev/null) || payload='{"project":null,"pendingApply":false}'
             json_reply '200 OK' "$payload"
         else
-            json_reply '200 OK' "$(jq -nc --argjson p "$pending" '{project:null, pendingApply:$p}')"
+            json_reply '200 OK' "$(jq -nc --argjson p "$pending" --argjson st "$sys_tuns" --argjson sn "$sys_nets" '{project:null, pendingApply:$p, systemTuns:$st, systemSubnets:$sn}')"
         fi
         ;;
     PUT:/project)

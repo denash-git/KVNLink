@@ -30,6 +30,8 @@ let latestCoreVersion = '';
 let currentFile = 'config.json';
 let editingConnection;
 let editingProxy;
+let systemTuns = [];
+let systemSubnets = [];
 let lastAutoTunAddress = '';
 let fileContents = '';
 let exportConfig = null;
@@ -150,8 +152,8 @@ function pickAvailable(values, start, max) {
 
 function autoTun(excludeId) {
   const others = project.connections.filter(c => c.id !== excludeId && hasTun(c));
-  const tunIndex = pickAvailable(others.map(c => c.tunIndex), 10, 99999999);
-  return { tunIndex, tunAddress: nextTunAddress(others, tunIndex), tunMtu: 1400, tunPriority: 'Авто' };
+  const tunIndex = pickAvailable([...others.map(c => c.tunIndex), ...systemTuns], 10, 99999999);
+  return { tunIndex, tunAddress: nextTunAddress(others, tunIndex, systemSubnets), tunMtu: 1400, tunPriority: 'Авто' };
 }
 
 function autoPort(excludeId) {
@@ -261,8 +263,9 @@ function vpnRow(connection) {
 
   const addr = makeElement('span', 'row-addr', connInfo(connection));
   const detourTarget = connection.detourId && project.connections.find(c => c.id === connection.detourId);
-  const tunText = [hasTun(connection) ? interfaceName(connection.tunIndex) : '', detourTarget ? `→ ${detourTarget.name}` : ''].filter(Boolean).join(' · ');
-  const tun = makeElement('span', 'row-tun', tunText);
+  const tun = makeElement('div', 'row-tun');
+  if (hasTun(connection)) tun.append(makeElement('span', '', interfaceName(connection.tunIndex)));
+  if (detourTarget) tun.append(makeElement('span', 'row-detour', `→ ${detourTarget.name}`));
 
   const meta = makeElement('div', 'row-meta');
   const proxies = makeElement('div', 'row-proxies');
@@ -373,6 +376,7 @@ function reportError(form, error) {
     label.append(message);
     field.setAttribute('aria-invalid', 'true');
     field.focus();
+    message.scrollIntoView({ block: 'nearest' });
     return;
   }
   const box = form.id === 'connection-form' ? $('#connection-error') : $('#proxy-error');
@@ -410,7 +414,7 @@ connectionForm.addEventListener('submit', event => {
     connection.detourId = '';
     connection.socksTun = false;
   }
-  const error = validateConnection(connection, project.connections.filter(c => c.id !== connection.id));
+  const error = validateConnection(connection, project.connections.filter(c => c.id !== connection.id), systemTuns, systemSubnets);
   if (error) return reportError(connectionForm, error);
   if (previous) Object.assign(previous, connection);
   else project.connections.push(connection);
@@ -453,7 +457,7 @@ connectionForm.elements.tunIndex.addEventListener('input', () => {
   const index = connectionForm.elements.tunIndex.valueAsNumber;
   const addrInput = connectionForm.elements.tunAddress;
   if (!Number.isInteger(index) || index < 0 || !lastAutoTunAddress || addrInput.value.trim() !== lastAutoTunAddress) return;
-  const next = nextTunAddress(project.connections.filter(c => c.id !== editingConnection), index);
+  const next = nextTunAddress(project.connections.filter(c => c.id !== editingConnection), index, systemSubnets);
   addrInput.value = next;
   lastAutoTunAddress = next;
 });
@@ -967,6 +971,8 @@ function updateSessionInfo(info) {
 async function enterApp() {
   const res = await api('/api/project');
   if (res.status === 401) return showLogin();
+  systemTuns = Array.isArray(res.data?.systemTuns) ? res.data.systemTuns : [];
+  systemSubnets = Array.isArray(res.data?.systemSubnets) ? res.data.systemSubnets : [];
   const remote = migrateProject(res.data?.project);
   if (remote) {
     applyProject(remote);

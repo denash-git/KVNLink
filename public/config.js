@@ -143,7 +143,7 @@ function validateAuth(value, restrictLength = true) {
   return null;
 }
 
-export function validateConnection(connection, others) {
+export function validateConnection(connection, others, systemTuns = [], systemSubnets = []) {
   const nameError = validateName(connection.name);
   if (nameError) return nameError;
   let outbound;
@@ -178,6 +178,7 @@ export function validateConnection(connection, others) {
   if (hasTun(connection)) {
     if (!integerIn(connection.tunIndex, 0, 99999999)) return issue('tunIndex', 'Укажите целый номер интерфейса от 0 до 99999999.');
     if (others.some(other => hasTun(other) && other.tunIndex === connection.tunIndex)) return issue('tunIndex', `${interfaceName(connection.tunIndex)} уже занят.`);
+    if (systemTuns.includes(connection.tunIndex)) return issue('tunIndex', `${interfaceName(connection.tunIndex)} уже занят другим сервисом роутера.`);
 
     const cidr = parseCidr(connection.tunAddress);
     if (!cidr) return issue('tunAddress', 'Введите IPv4 в формате CIDR, например 172.16.100.1/30.');
@@ -189,6 +190,10 @@ export function validateConnection(connection, others) {
       const net = parseCidr(other.tunAddress);
       return net && net.start <= cidr.end && cidr.start <= net.end;
     })) return issue('tunAddress', 'Эта подсеть пересекается с подсетью другого интерфейса.');
+    if (systemSubnets.some(addr => {
+      const net = parseCidr(addr);
+      return net && net.start <= cidr.end && cidr.start <= net.end;
+    })) return issue('tunAddress', 'Эта подсеть пересекается с сетью роутера.');
     if (!integerIn(connection.tunMtu, 576, 65535)) return issue('tunMtu', 'Укажите MTU от 576 до 65535.');
     if (connection.tunPriority !== 'auto' && !integerIn(connection.tunPriority, 1, 65534)) return issue('tunPriority', 'Выберите «Авто» или укажите число от 1 до 65534.');
   }
@@ -208,8 +213,10 @@ export function validateProxy(proxy, others, connections) {
   return null;
 }
 
-export function nextTunAddress(connections, tunIndex) {
-  const taken = connections.filter(hasTun).map(connection => parseCidr(connection.tunAddress)).filter(Boolean);
+export function nextTunAddress(connections, tunIndex, systemSubnets = []) {
+  const taken = [...connections.filter(hasTun).map(connection => connection.tunAddress), ...systemSubnets]
+    .map(parseCidr)
+    .filter(Boolean);
   const free = value => {
     const network = parseCidr(value);
     return !taken.some(other => other.start <= network.end && network.start <= other.end);

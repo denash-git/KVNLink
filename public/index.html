@@ -279,7 +279,7 @@
         <div class="seg" id="conn-seg">
           <button type="button" data-type="vless" class="on">VLESS</button>
           <button type="button" data-type="amneziawg">AmneziaWG 3.1</button>
-          <button type="button" data-type="naive">NaiveProxy</button>
+          <button type="button" data-type="naive">Naive</button>
           <button type="button" data-type="socks">SOCKS5</button>
         </div>
         <input type="hidden" name="type" value="vless">
@@ -318,10 +318,12 @@
         <div class="field"><label>Интерфейс OpkgTun <span class="opt">· назначается сам</span></label><input name="tunIndex" type="number" min="0" max="99999999"></div>
         <details class="advanced">
           <summary>Дополнительно</summary>
-          <div class="field"><label>IPv4 / CIDR <span class="opt">· авто</span></label><input name="tunAddress" placeholder="172.16.100.1/30"></div>
-          <div class="row-2">
-            <div class="field"><label>MTU <span class="opt">· авто</span></label><input name="tunMtu" type="number" min="576" max="65535"></div>
-            <div class="field"><label>Приоритет <span class="opt">· авто</span></label><input name="tunPriority" placeholder="Авто"></div>
+          <div class="advanced-body">
+            <div class="field"><label>IPv4 / CIDR <span class="opt">· авто</span></label><input name="tunAddress" placeholder="172.16.100.1/30"></div>
+            <div class="row-2">
+              <div class="field"><label>MTU <span class="opt">· авто</span></label><input name="tunMtu" type="number" min="576" max="65535"></div>
+              <div class="field"><label>Приоритет <span class="opt">· авто</span></label><input name="tunPriority" placeholder="Авто"></div>
+            </div>
           </div>
         </details>
         <p class="form-error" id="connection-error" role="alert" hidden></p>
