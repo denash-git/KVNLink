@@ -1,4 +1,4 @@
-import { buildConfig, hasTun, importRouterConfig, interfaceName, isConnectionEnabled, migrateProject, nextTunAddress, outboundTag, validateConnection, validateProxy } from './config.js';
+import { buildConfig, hasTun, importRouterConfig, interfaceName, isConnectionEnabled, migrateProject, newId, nextTunAddress, outboundTag, validateConnection, validateProxy } from './config.js';
 import { buildTunScript, singBoxScript } from './keenetic.js';
 import { getOutbound } from './protocols.js';
 
@@ -158,8 +158,22 @@ function autoPort(excludeId) {
 
 async function copyText(text) {
   try {
-    await navigator.clipboard.writeText(text);
-    toast('Скопировано');
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      toast('Скопировано');
+      return;
+    }
+  } catch { /* Переходим к запасному способу для HTTP. */ }
+  try {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.cssText = 'position:fixed;opacity:0;pointer-events:none';
+    document.body.append(area);
+    area.select();
+    const copied = document.execCommand('copy');
+    area.remove();
+    toast(copied ? 'Скопировано' : 'Копирование недоступно');
   } catch {
     toast('Копирование недоступно');
   }
@@ -353,7 +367,7 @@ connectionForm.addEventListener('submit', event => {
     const element = connectionForm.elements[name];
     return [name, element.type === 'checkbox' ? element.checked : element.type === 'number' ? element.valueAsNumber : element.value.trim()];
   }));
-  connection.id = editingConnection ?? crypto.randomUUID();
+  connection.id = editingConnection ?? newId();
   connection.enabled = previous?.enabled ?? true;
   connection.name = $('#connection-name-input').value.trim();
   if (connection.type === 'vless' || connection.type === 'amneziawg') {
@@ -461,7 +475,7 @@ proxyForm.addEventListener('submit', event => {
     const element = proxyForm.elements[name];
     return [name, element.type === 'number' ? element.valueAsNumber : element.value.trim()];
   }));
-  proxy.id = editingProxy ?? crypto.randomUUID();
+  proxy.id = editingProxy ?? newId();
   proxy.name = $('#proxy-name-input').value.trim() || `Прокси ${project.nextNumber}`;
   proxy.auth = Boolean(proxy.username || proxy.password);
   if (!proxy.auth) proxy.username = proxy.password = '';
@@ -636,14 +650,7 @@ for (const button of document.querySelectorAll('[data-file]')) {
   });
 }
 
-$('#copy-file').addEventListener('click', async () => {
-  try {
-    await navigator.clipboard.writeText(fileContents);
-    toast('Скопировано');
-  } catch {
-    toast('Копирование недоступно');
-  }
-});
+$('#copy-file').addEventListener('click', () => copyText(fileContents));
 
 function download(blob, fileName) {
   const url = URL.createObjectURL(blob);
@@ -918,6 +925,17 @@ window.addEventListener('hashchange', setPage);
     toast('Локальный режим без /api — перезапустите npm start');
     return;
   }
-  if (res.data?.authenticated) await enterApp();
-  else showLogin();
+  if (res.data?.authenticated) {
+    try {
+      await enterApp();
+    } catch (error) {
+      authView.hidden = true;
+      appShell.hidden = false;
+      render();
+      setPage();
+      toast(error?.message || 'Ошибка загрузки конфигурации');
+    }
+  } else {
+    showLogin();
+  }
 })();

@@ -51,6 +51,15 @@ function parseServer(value) {
 
 const integerIn = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
 const issue = (field, message) => ({ field, message });
+
+export function newId() {
+  if (typeof crypto?.randomUUID === 'function') return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
 export const outboundTag = (connection, outbound = getOutbound(connection)) =>
   (connection.type === 'custom' && outbound.options.tag) || connection.tag || `connection-${connection.id}`;
 
@@ -325,7 +334,7 @@ export function importRouterConfig(config, s40tunsText = '') {
     const ifaceName = (tunInb?.interface_name ?? '').toLowerCase();
     const meta = tunMeta.get(ifaceName);
     const tunMatch = /^opkgtun(\d+)$/i.exec(ifaceName);
-    const id = crypto.randomUUID();
+    const id = newId();
     const name = meta?.name || item.tag;
     const tunFields = {
       tunIndex: tunMatch ? Number(tunMatch[1]) : 10 + connections.length,
@@ -377,7 +386,7 @@ export function importRouterConfig(config, s40tunsText = '') {
     if (!connectionId || !inb.listen_port) continue;
     const user = Array.isArray(inb.users) ? inb.users[0] : null;
     proxies.push({
-      id: crypto.randomUUID(),
+      id: newId(),
       name: inb.tag || `Прокси ${proxies.length + 1}`,
       connectionId,
       port: inb.listen_port,
