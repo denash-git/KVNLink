@@ -161,8 +161,13 @@ check_github_updates() {
         rel_notes=$(printf '%s' "$rel_json" | jq -r '.body // ""' | head -c 600)
     else
         tags_json=$(curl -fsSL -H "User-Agent: $ua" -H 'Accept: application/vnd.github+json' \
-            --connect-timeout 5 --max-time 15 "https://api.github.com/repos/$repo/tags?per_page=1" 2>/dev/null) || return 1
-        latest=$(printf '%s' "$tags_json" | jq -r '.[0].name // ""' | sed 's/^[vV]//')
+            --connect-timeout 5 --max-time 15 "https://api.github.com/repos/$repo/tags?per_page=30" 2>/dev/null) || return 1
+        for tag_name in $(printf '%s' "$tags_json" | jq -r '.[].name // ""' | sed 's/^[vV]//'); do
+            [ -n "$tag_name" ] || continue
+            if [ -z "$latest" ] || semver_gt "$tag_name" "$latest"; then
+                latest=$tag_name
+            fi
+        done
     fi
     [ -n "$latest" ] || latest=$ver
 
