@@ -26,6 +26,15 @@ curl -Ls "https://raw.githubusercontent.com/denash-git/KVNLink/main/router/insta
 
 Скрипт доставит недостающие пакеты (`jq`, `tar`, `ip-full`, при необходимости `lighttpd` с модулями), подключит панель к `lighttpd` на порт `2026`, установит ядро `sing-box-lx` (или обновит при наличии обычного `sing-box`) и выведет адрес для входа: `http://<IP-роутера>:2026`.
 
+## Политики подключений Keenetic
+
+Если нужно направить всё устройство целиком через `OpkgTun*` через стандартную политику подключений Keenetic («Приоритеты подключений»), после добавления интерфейса в политику при отсутствии интернета добавьте для неё маршрут по умолчанию через CLI роутера (пример для `Policy0` и `OpkgTun9`):
+
+```sh
+ndmc -c "ip route default OpkgTun9 !Policy0"
+ndmc -c "system configuration save"
+```
+
 ## Благодарность
 
 - **SagerNet** — [SagerNet/sing-box](https://github.com/SagerNet/sing-box) — прокси-ядро `sing-box`.

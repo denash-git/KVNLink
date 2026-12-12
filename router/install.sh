@@ -84,6 +84,7 @@ chmod 755 /opt/share/www/kvn-link/api.sh
 
 cp -f "$src/router/kvn-link.sh" /opt/bin/kvn-link
 chmod 755 /opt/bin/kvn-link
+/opt/bin/kvn-link install-hooks || echo 'WARNING: Could not install Keenetic netfilter hook.' >&2
 
 dropin=/opt/etc/lighttpd/conf.d/90-kvn-link.conf
 dropin_bak=""

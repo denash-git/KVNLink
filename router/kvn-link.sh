@@ -13,6 +13,7 @@ web_dir=/opt/share/www/kvn-link
 lighttpd_main=/opt/etc/lighttpd/lighttpd.conf
 lighttpd_dropin=/opt/etc/lighttpd/conf.d/90-kvn-link.conf
 lighttpd_service=/opt/etc/init.d/S80lighttpd
+netfilter_hook=${KVN_LINK_NETFILTER_HOOK:-/opt/etc/ndm/netfilter.d/99-kvn-link.sh}
 repo=${KVN_LINK_REPO:-denash-git/KVNLink}
 api=https://api.github.com/repos/Leadaxe/sing-box-lx/releases
 downloads=https://github.com/Leadaxe/sing-box-lx/releases/download
@@ -214,8 +215,50 @@ self_update() {
         [ -x "$lighttpd_service" ] && "$lighttpd_service" restart >/dev/null 2>&1 || die 'Cannot restart lighttpd.'
     fi
 
+    write_netfilter_hook || die 'Cannot install Keenetic netfilter hook.'
     recover=
     echo "KVN Link updated to v$ver"
+}
+
+# Устанавливает хук netfilter.d, чтобы Keenetic не стирал MASQUERADE при смене политик и правил
+write_netfilter_hook() {
+    hook_dir=${netfilter_hook%/*}
+    if [ ! -d "$hook_dir" ]; then
+        mkdir -p "$hook_dir" || return 1
+        chmod 755 "$hook_dir" 2>/dev/null || true
+    fi
+    hook_tmp=$(mktemp "$hook_dir/.kvn-link.XXXXXX") || return 1
+    cat <<'KVN_NETFILTER_HOOK' > "$hook_tmp" &&
+#!/bin/sh
+PATH=/opt/sbin:/opt/bin:/opt/usr/sbin:/opt/usr/bin:/usr/sbin:/usr/bin:/sbin:/bin
+[ "$type" = "iptables" ] && [ "$table" = "nat" ] || exit 0
+
+bin=/opt/bin/sing-box
+pidfile=/opt/var/run/sing-box.pid
+config=/opt/etc/sing-box/config.json
+tuns=/opt/etc/init.d/S40tuns
+
+[ -s "$pidfile" ] || exit 0
+read -r pid < "$pidfile" || [ -n "$pid" ] || exit 0
+case "$pid" in ''|*[!0-9]*) exit 0 ;; esac
+[ "$pid" -gt 1 ] && [ -x "$bin" ] &&
+    [ "$(readlink "/proc/$pid/exe")" = "$(readlink -f "$bin")" ] || exit 0
+[ -f "$config" ] && [ -x "$tuns" ] && grep -q 'KVN_INTERFACES' "$tuns" || exit 0
+
+for iface in $(jq -r '.inbounds[]? | select(.type == "tun") | .interface_name // empty' "$config" 2>/dev/null); do
+    case "$iface" in
+        opkgtun[0-9]*)
+            ip link show dev "$iface" >/dev/null 2>&1 || continue
+            iptables -t nat -C POSTROUTING -o "$iface" -j MASQUERADE 2>/dev/null ||
+                iptables -t nat -A POSTROUTING -o "$iface" -j MASQUERADE
+            ;;
+    esac
+done
+KVN_NETFILTER_HOOK
+    chmod 755 "$hook_tmp" &&
+    mv -f "$hook_tmp" "$netfilter_hook" && return 0
+    rm -f "$hook_tmp"
+    return 1
 }
 
 default_wan() {
@@ -356,6 +399,7 @@ apply_staged() {
     fi
     mkdir -p "$state" 2>/dev/null
     cp "$work/keep-interfaces" "$state/managed.interfaces" 2>/dev/null || true
+    write_netfilter_hook || die 'Cannot install Keenetic netfilter hook.'
     recover=
     echo 'Configuration applied.'
 }
@@ -393,5 +437,6 @@ case "$1" in
     rollback-core) lock; replace_core "$state/sing-box.previous" '' ;;
     apply) lock; apply_bundle "${2:-}" ;;
     apply-dir) lock; apply_dir "${2:-}" ;;
-    *) die "Usage: $0 {check [vX.Y.Z]|update [vX.Y.Z]|self-update [ref]|rollback-core|apply bundle.tar|apply-dir dir}" ;;
+    install-hooks) write_netfilter_hook || die 'Cannot install Keenetic netfilter hook.' ;;
+    *) die "Usage: $0 {check [vX.Y.Z]|update [vX.Y.Z]|self-update [ref]|rollback-core|apply bundle.tar|apply-dir dir|install-hooks}" ;;
 esac
