@@ -202,6 +202,196 @@ export function nextTunAddress(connections) {
   return '';
 }
 
+// --- Импорт существующего config.json роутера ---
+
+function parseS40Tuns(text) {
+  const map = new Map();
+  if (typeof text !== 'string' || !text.trim()) return map;
+  const kvnBlock = /<<'KVN_INTERFACES'\s*\n([\s\S]*?)\nKVN_INTERFACES/.exec(text);
+  if (kvnBlock) {
+    for (const line of kvnBlock[1].split(/\r?\n/)) {
+      const parts = line.split('|');
+      if (parts.length < 7 || !parts[1]) continue;
+      map.set(parts[1].trim().toLowerCase(), {
+        address: `${parts[2].trim()}/30`,
+        mtu: Number(parts[4]) || 1400,
+        priority: parts[5].trim() || 'auto',
+        name: parts[6].trim(),
+      });
+    }
+    return map;
+  }
+  const readVar = name => new RegExp(`^\\s*${name}="([^"]*)"`, 'm').exec(text)?.[1]?.trim().split(/\s+/) ?? [];
+  const ifaces = readVar('IFACES');
+  const ips = readVar('IPS');
+  const names = readVar('NAMES');
+  ifaces.forEach((iface, i) => {
+    const key = iface.toLowerCase();
+    const ip = ips[i];
+    map.set(key, {
+      ...(ip && { address: ip.includes('/') ? ip : `${ip}/30` }),
+      mtu: 1400,
+      priority: 'auto',
+      ...(names[i] && { name: names[i] }),
+    });
+  });
+  return map;
+}
+
+function outboundToVlessLink(outbound, name) {
+  const params = new URLSearchParams();
+  if (outbound.encryption && outbound.encryption !== 'none') params.set('encryption', outbound.encryption);
+  if (outbound.flow) params.set('flow', outbound.flow);
+  if (outbound.packet_encoding !== undefined) params.set('packetEncoding', outbound.packet_encoding || 'none');
+  if (outbound.tls?.enabled) {
+    params.set('security', 'tls');
+    if (outbound.tls.server_name) params.set('sni', outbound.tls.server_name);
+    if (Array.isArray(outbound.tls.alpn) && outbound.tls.alpn.length) params.set('alpn', outbound.tls.alpn.join(','));
+    if (outbound.tls.insecure) params.set('allowInsecure', '1');
+    if (outbound.tls.utls?.fingerprint) params.set('fp', outbound.tls.utls.fingerprint);
+  }
+  const tr = outbound.transport;
+  if (tr?.type) {
+    params.set('type', tr.type);
+    if (tr.path) params.set('path', tr.path);
+    if (tr.host) params.set('host', Array.isArray(tr.host) ? tr.host.join(',') : tr.host);
+    if (tr.headers?.Host) params.set('host', tr.headers.Host);
+    if (tr.max_early_data) params.set('ed', String(tr.max_early_data));
+    if (tr.early_data_header_name && tr.early_data_header_name !== 'Sec-WebSocket-Protocol') params.set('eh', tr.early_data_header_name);
+    if (tr.service_name) params.set('serviceName', tr.service_name);
+    if (tr.type === 'xhttp') {
+      const extra = { ...tr };
+      delete extra.type;
+      delete extra.host;
+      delete extra.path;
+      if (Object.keys(extra).length) params.set('extra', JSON.stringify(extra));
+    }
+  } else {
+    params.set('type', 'tcp');
+  }
+  const qs = params.toString();
+  const hash = name ? `#${encodeURIComponent(name)}` : '';
+  return `vless://${outbound.uuid}@${outbound.server}:${outbound.server_port}${qs ? `?${qs}` : ''}${hash}`;
+}
+
+function endpointToAwgConfig(ep) {
+  const peer = ep.peers?.[0];
+  if (!peer) return '';
+  const lines = ['[Interface]', `PrivateKey = ${ep.private_key}`, `Address = ${(ep.address ?? []).join(', ')}`];
+  if (ep.mtu) lines.push(`MTU = ${ep.mtu}`);
+  for (const [k, label] of [['jc', 'Jc'], ['jmin', 'Jmin'], ['jmax', 'Jmax'], ['s1', 'S1'], ['s2', 'S2'], ['s3', 'S3'], ['s4', 'S4'], ['h1', 'H1'], ['h2', 'H2'], ['h3', 'H3'], ['h4', 'H4'], ['i1', 'I1'], ['i2', 'I2'], ['i3', 'I3'], ['i4', 'I4'], ['i5', 'I5']]) {
+    if (ep[k] !== undefined) lines.push(`${label} = ${ep[k]}`);
+  }
+  if (ep.header_protection_key) lines.push(`HeaderProtectionKey = ${ep.header_protection_key}`);
+  lines.push('', '[Peer]', `PublicKey = ${peer.public_key}`);
+  if (peer.pre_shared_key) lines.push(`PresharedKey = ${peer.pre_shared_key}`);
+  lines.push(`AllowedIPs = ${(peer.allowed_ips ?? ['0.0.0.0/0']).join(', ')}`);
+  lines.push(`Endpoint = ${peer.address.includes(':') ? `[${peer.address}]` : peer.address}:${peer.port}`);
+  if (peer.persistent_keepalive_interval) lines.push(`PersistentKeepalive = ${peer.persistent_keepalive_interval}`);
+  return lines.join('\n');
+}
+
+export function importRouterConfig(config, s40tunsText = '') {
+  if (!config || typeof config !== 'object') return null;
+  const tunMeta = parseS40Tuns(s40tunsText);
+  const inbounds = Array.isArray(config.inbounds) ? config.inbounds : [];
+  const rules = Array.isArray(config.route?.rules) ? config.route.rules : [];
+
+  const inboundToOutbound = new Map();
+  for (const rule of rules) {
+    const out = rule?.outbound;
+    if (!out) continue;
+    const list = Array.isArray(rule.inbound) ? rule.inbound : rule.inbound ? [rule.inbound] : [];
+    for (const tag of list) inboundToOutbound.set(tag, out);
+  }
+
+  const tunByOutbound = new Map();
+  for (const inb of inbounds) {
+    if (inb?.type !== 'tun') continue;
+    const outTag = inboundToOutbound.get(inb.tag);
+    if (outTag && !tunByOutbound.has(outTag)) tunByOutbound.set(outTag, inb);
+  }
+
+  const connections = [];
+  const tagToConnId = new Map();
+  const candidates = [
+    ...(Array.isArray(config.outbounds) ? config.outbounds.map(o => ({ item: o, endpoint: false })) : []),
+    ...(Array.isArray(config.endpoints) ? config.endpoints.map(o => ({ item: o, endpoint: true })) : []),
+  ];
+
+  for (const { item, endpoint } of candidates) {
+    if (!item?.tag || ['direct', 'block', 'dns'].includes(item.type)) continue;
+    const tunInb = tunByOutbound.get(item.tag);
+    const ifaceName = (tunInb?.interface_name ?? '').toLowerCase();
+    const meta = tunMeta.get(ifaceName);
+    const tunMatch = /^opkgtun(\d+)$/i.exec(ifaceName);
+    const id = crypto.randomUUID();
+    const name = meta?.name || item.tag;
+    const tunFields = {
+      tunIndex: tunMatch ? Number(tunMatch[1]) : 10 + connections.length,
+      tunAddress: (Array.isArray(tunInb?.address) ? tunInb.address[0] : tunInb?.address) || meta?.address || nextTunAddress(connections),
+      tunMtu: tunInb?.mtu || meta?.mtu || 1400,
+      tunPriority: meta?.priority || 'auto',
+    };
+
+    if (endpoint && item.type === 'wireguard') {
+      connections.push({
+        id, name, type: 'amneziawg', enabled: true,
+        awgConfig: endpointToAwgConfig(item),
+        ...tunFields,
+      });
+      tagToConnId.set(item.tag, id);
+    } else if (item.type === 'vless') {
+      connections.push({
+        id, name, type: 'vless', enabled: true,
+        vlessLink: outboundToVlessLink(item, name),
+        ...tunFields,
+      });
+      tagToConnId.set(item.tag, id);
+    } else if (item.type === 'naive') {
+      connections.push({
+        id, name, type: 'naive', enabled: true,
+        server: item.server ?? '', serverPort: item.server_port ?? 443,
+        username: item.username ?? '', password: item.password ?? '',
+        tcpOnly: false, tlsServerName: item.tls?.server_name ?? '', quic: Boolean(item.quic),
+        ...tunFields,
+      });
+      tagToConnId.set(item.tag, id);
+    } else if (item.type === 'socks') {
+      connections.push({
+        id, name, type: 'socks', enabled: true,
+        server: item.server ?? '', serverPort: item.server_port ?? 1080,
+        username: item.username ?? '', password: item.password ?? '',
+        tcpOnly: item.network === 'tcp', tlsServerName: '',
+        tunIndex: 0, tunAddress: '', tunMtu: 0, tunPriority: 'auto',
+      });
+      tagToConnId.set(item.tag, id);
+    }
+  }
+
+  const proxies = [];
+  for (const inb of inbounds) {
+    if (inb?.type !== 'socks') continue;
+    const outTag = inboundToOutbound.get(inb.tag);
+    const connectionId = tagToConnId.get(outTag);
+    if (!connectionId || !inb.listen_port) continue;
+    const user = Array.isArray(inb.users) ? inb.users[0] : null;
+    proxies.push({
+      id: crypto.randomUUID(),
+      name: inb.tag || `Прокси ${proxies.length + 1}`,
+      connectionId,
+      port: inb.listen_port,
+      auth: Boolean(user),
+      username: user?.username ?? '',
+      password: user?.password ?? '',
+      enabled: true,
+    });
+  }
+
+  if (!connections.length && !proxies.length) return null;
+  return { nextNumber: proxies.length + 1, connections, proxies };
+}
+
 // --- Генерация config.json ---
 
 export function buildConfig(connections, proxies, target) {

@@ -243,7 +243,7 @@ prepare_router_config() {
             die 'Cannot read the live interfaces and routes. Install ip-full in Entware.'
 
         : > "$work/managed"
-        if [ -f "$config" ] && [ -f "$tuns" ] && grep -q 'KVN_INTERFACES' "$tuns"; then
+        if [ -f "$config" ] && [ -f "$tuns" ] && grep -Eq 'KVN_INTERFACES|/opt/etc/sing-box/config\.json' "$tuns"; then
             jq -r '.inbounds[]? | select(.type == "tun") | .interface_name' "$config" > "$work/managed" || die 'Cannot read installed OpkgTun configuration.'
         fi
         awk -F ': ' '{ name=$2; sub(/@.*/, "", name); print name }' "$work/links" > "$work/link-names"

@@ -1,4 +1,4 @@
-import { buildConfig, hasTun, interfaceName, isConnectionEnabled, migrateProject, nextTunAddress, outboundTag, validateConnection, validateProxy } from './config.js';
+import { buildConfig, hasTun, importRouterConfig, interfaceName, isConnectionEnabled, migrateProject, nextTunAddress, outboundTag, validateConnection, validateProxy } from './config.js';
 import { buildTunScript, singBoxScript } from './keenetic.js';
 import { getOutbound } from './protocols.js';
 
@@ -85,8 +85,9 @@ function toast(message) {
   toastTimer = setTimeout(() => { element.hidden = true; }, 3200);
 }
 
-async function pushProject() {
-  const res = await api('/api/project', { method: 'PUT', body: JSON.stringify(project) });
+async function pushProject(clean = false) {
+  const url = clean ? '/api/project?clean=1' : '/api/project';
+  const res = await api(url, { method: 'PUT', body: JSON.stringify(project) });
   if (res.status === 401) {
     showLogin('Сессия истекла');
     return;
@@ -419,12 +420,27 @@ wirePencil($('#connection-title-row'), $('#connection-title'), $('#connection-na
 // --- Прокси ---
 
 function openProxy(proxy) {
-  if (!project.connections.length) {
-    openConnection();
-    return;
-  }
   editingProxy = proxy?.id;
   const select = proxyForm.elements.connectionId;
+  const submit = proxyForm.querySelector('button[type="submit"]');
+  if (!project.connections.length) {
+    select.replaceChildren(new Option('Нет доступных VPN', ''));
+    select.disabled = true;
+    submit.disabled = true;
+    proxyForm.elements.port.value = autoPort();
+    proxyForm.elements.username.value = '';
+    proxyForm.elements.password.value = '';
+    $('#proxy-title').textContent = 'Новый прокси';
+    $('#proxy-name-input').value = '';
+    $('#delete-proxy').hidden = true;
+    clearErrors(proxyForm);
+    $('#proxy-error').textContent = 'Сначала создайте хотя бы одно VPN-подключение.';
+    $('#proxy-error').hidden = false;
+    proxyDialog.showModal();
+    return;
+  }
+  select.disabled = false;
+  submit.disabled = false;
   select.replaceChildren(...project.connections.map(c => new Option(`${c.name} · ${typeLabel[c.type]}`, c.id)));
   proxyForm.elements.port.value = proxy?.port ?? autoPort();
   proxyForm.elements.username.value = proxy?.username ?? '';
@@ -822,6 +838,14 @@ async function enterApp() {
   const remote = migrateProject(res.data?.project);
   if (remote) {
     applyProject(remote);
+  } else if (res.data?.existingRouter?.config) {
+    const imported = importRouterConfig(res.data.existingRouter.config, res.data.existingRouter.s40tuns);
+    if (imported) {
+      applyProject(imported);
+      try { localStorage.setItem(storageKey, JSON.stringify(project)); } catch { /* Игнорируем ошибку кэша. */ }
+      await pushProject(true);
+      toast('Подхвачены текущие настройки роутера');
+    }
   } else {
     const local = readProject();
     applyProject(local);

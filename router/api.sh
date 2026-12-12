@@ -272,6 +272,11 @@ case "$REQUEST_METHOD:$route" in
         if [ -r "$project_file" ]; then
             payload=$(jq -c --argjson p "$pending" '{project: ., pendingApply: $p}' "$project_file" 2>/dev/null) || payload='{"project":null,"pendingApply":false}'
             json_reply '200 OK' "$payload"
+        elif [ -r /opt/etc/sing-box/config.json ]; then
+            tuns_txt=""
+            [ -r /opt/etc/init.d/S40tuns ] && tuns_txt=$(cat /opt/etc/init.d/S40tuns 2>/dev/null)
+            payload=$(jq -c --argjson p "$pending" --arg t "$tuns_txt" '{project: null, pendingApply: $p, existingRouter: {config: ., s40tuns: $t}}' /opt/etc/sing-box/config.json 2>/dev/null) || payload='{"project":null,"pendingApply":false}'
+            json_reply '200 OK' "$payload"
         else
             json_reply '200 OK' "$(jq -nc --argjson p "$pending" '{project:null, pendingApply:$p}')"
         fi
@@ -285,8 +290,16 @@ case "$REQUEST_METHOD:$route" in
             rm -f "$tmp"
             json_reply '500 Internal Server Error' '{"error":"Не удалось записать проект"}'
         }
-        write_settings_patch '{"pendingApply":true}' >/dev/null 2>&1
-        json_reply '200 OK' '{"ok":true,"pendingApply":true}'
+        case "$QUERY_STRING" in
+            *clean=1*)
+                write_settings_patch '{"pendingApply":false}' >/dev/null 2>&1
+                json_reply '200 OK' '{"ok":true,"pendingApply":false}'
+                ;;
+            *)
+                write_settings_patch '{"pendingApply":true}' >/dev/null 2>&1
+                json_reply '200 OK' '{"ok":true,"pendingApply":true}'
+                ;;
+        esac
         ;;
     POST:/apply)
         [ -x "$kvn_cli" ] || json_reply '500 Internal Server Error' '{"error":"Утилита /opt/bin/kvn-link не найдена"}'
