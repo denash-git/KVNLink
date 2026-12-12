@@ -194,12 +194,16 @@ export function validateProxy(proxy, others, connections) {
   return null;
 }
 
-export function nextTunAddress(connections) {
+export function nextTunAddress(connections, tunIndex) {
   const taken = connections.map(connection => parseCidr(connection.tunAddress)).filter(Boolean);
   const free = value => {
     const network = parseCidr(value);
     return !taken.some(other => other.start <= network.end && network.start <= other.end);
   };
+  if (Number.isInteger(tunIndex) && tunIndex >= 0 && 100 + tunIndex <= 254) {
+    const mapped = `172.16.${100 + tunIndex}.1/30`;
+    if (free(mapped)) return mapped;
+  }
   for (let third = 100; third <= 254; third++) {
     const address = `172.16.${third}.1/30`;
     if (free(address)) return address;
@@ -336,9 +340,10 @@ export function importRouterConfig(config, s40tunsText = '') {
     const tunMatch = /^opkgtun(\d+)$/i.exec(ifaceName);
     const id = newId();
     const name = meta?.name || item.tag;
+    const tunIndex = tunMatch ? Number(tunMatch[1]) : 10 + connections.length;
     const tunFields = {
-      tunIndex: tunMatch ? Number(tunMatch[1]) : 10 + connections.length,
-      tunAddress: (Array.isArray(tunInb?.address) ? tunInb.address[0] : tunInb?.address) || meta?.address || nextTunAddress(connections),
+      tunIndex,
+      tunAddress: (Array.isArray(tunInb?.address) ? tunInb.address[0] : tunInb?.address) || meta?.address || nextTunAddress(connections, tunIndex),
       tunMtu: tunInb?.mtu || meta?.mtu || 1400,
       tunPriority: meta?.priority || 'auto',
     };

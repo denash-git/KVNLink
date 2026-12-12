@@ -29,6 +29,7 @@ let latestUpdateVersion = '';
 let currentFile = 'config.json';
 let editingConnection;
 let editingProxy;
+let lastAutoTunAddress = '';
 let fileContents = '';
 let exportConfig = null;
 let toastTimer;
@@ -148,7 +149,8 @@ function pickAvailable(values, start, max) {
 
 function autoTun(excludeId) {
   const others = project.connections.filter(c => c.id !== excludeId);
-  return { tunIndex: pickAvailable(others.map(c => c.tunIndex), 10, 99999999), tunAddress: nextTunAddress(others), tunMtu: 1400, tunPriority: 'Авто' };
+  const tunIndex = pickAvailable(others.map(c => c.tunIndex), 10, 99999999);
+  return { tunIndex, tunAddress: nextTunAddress(others, tunIndex), tunMtu: 1400, tunPriority: 'Авто' };
 }
 
 function autoPort(excludeId) {
@@ -328,6 +330,7 @@ function openConnection(connection) {
     else element.value = values[name] ?? (element.type === 'number' ? '' : '');
   }
   connectionForm.elements.type.value = values.type;
+  lastAutoTunAddress = !connection || values.tunAddress === `172.16.${100 + values.tunIndex}.1/30` ? values.tunAddress : '';
   setSeg($('#conn-seg'), values.type);
   renderConnType();
   $('#connection-title').textContent = connection?.name || 'Новое подключение';
@@ -411,6 +414,15 @@ $('#conn-seg').addEventListener('click', event => {
   }
   setSeg($('#conn-seg'), button.dataset.type);
   renderConnType();
+});
+
+connectionForm.elements.tunIndex.addEventListener('input', () => {
+  const index = connectionForm.elements.tunIndex.valueAsNumber;
+  const addrInput = connectionForm.elements.tunAddress;
+  if (!Number.isInteger(index) || index < 0 || !lastAutoTunAddress || addrInput.value.trim() !== lastAutoTunAddress) return;
+  const next = nextTunAddress(project.connections.filter(c => c.id !== editingConnection), index);
+  addrInput.value = next;
+  lastAutoTunAddress = next;
 });
 
 function wirePencil(titleRow, titleEl, inputEl) {
