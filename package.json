@@ -2,9 +2,5 @@
   "name": "kvn-link",
   "version": "0.2.7",
   "private": true,
-  "type": "module",
-  "scripts": {
-    "start": "node server.mjs",
-    "build:router": "node scripts/build-router.mjs"
-  }
+  "type": "module"
 }
