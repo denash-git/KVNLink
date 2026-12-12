@@ -259,14 +259,18 @@ prepare_router_config() {
         done < "$work/requested-names"
 
         {
-            awk '$3 == "inet" { name=$2; sub(/@.*/, "", name); print name, $4 }' "$work/addrs"
+            awk '$3 == "inet" {
+                name=$2; sub(/@.*/, "", name);
+                print name, ($4 ~ /\// ? $4 : $4 "/32");
+                if ($5 == "peer" && $6 ~ /^[0-9.]+(\/[0-9]+)?$/) print name, ($6 ~ /\// ? $6 : $6 "/32");
+            }' "$work/addrs"
             awk '$1 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(\/[0-9]+)?$/ {
                 for (i=2; i<NF; i++) if ($i=="dev") print $(i+1), ($1 ~ /\// ? $1 : $1 "/32")
             }' "$work/routes"
         } > "$work/network"
         if ! awk '
             function ip_number(ip, parts) { split(ip, parts, "."); return ((parts[1]*256+parts[2])*256+parts[3])*256+parts[4] }
-            function net_size(cidr, parts) { split(cidr, parts, "/"); return 2 ^ (32-parts[2]) }
+            function net_size(cidr, parts, prefix) { split(cidr, parts, "/"); prefix = (parts[2] == "" ? 32 : parts[2] + 0); return 2 ^ (32 - prefix) }
             function net_start(cidr, size) { size=net_size(cidr); return int(ip_number(cidr)/size)*size }
             FILENAME == ARGV[1] { managed[$1]=1; next }
             FILENAME == ARGV[2] {
