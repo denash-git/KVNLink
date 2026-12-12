@@ -1,0 +1,4 @@
+dist/
+docs/
+.kvn-link-data.json
+.kvn-link-settings.json

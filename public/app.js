@@ -1,0 +1,898 @@
+import { buildConfig, hasTun, interfaceName, isConnectionEnabled, migrateProject, nextTunAddress, outboundTag, validateConnection, validateProxy } from './config.js';
+import { buildTunScript, singBoxScript } from './keenetic.js';
+import { getOutbound } from './protocols.js';
+
+const $ = selector => document.querySelector(selector);
+const storageKey = 'kvn-route.project.v3';
+const legacyKeys = ['kvn-route.project.v2', 'kvn-route.project.v1', 'kvn-route.profiles.v1'];
+const typeLabel = { vless: 'VLESS', naive: 'NaiveProxy', socks: 'SOCKS5' };
+
+const ICONS = {
+  copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 012-2h10"/></svg>',
+  edit: '<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.75"/><circle cx="12" cy="12" r="1.75"/><circle cx="12" cy="19" r="1.75"/></svg>',
+  trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M3 6h18M8 6V4h8v2m-9 0l1 14h8l1-14"/></svg>',
+  eye: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="3"/></svg>',
+  eyeOff: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M3 3l18 18M10.6 10.6a2 2 0 002.8 2.8M9.9 4.2A10.4 10.4 0 0112 4c6.5 0 10 8 10 8a17.7 17.7 0 01-4.3 5.4M6.6 6.6A17.7 17.7 0 002 12s3.5 8 10 8a9.8 9.8 0 004.3-1"/></svg>',
+};
+
+const connectionDialog = $('#connection-dialog');
+const connectionForm = $('#connection-form');
+const connectionFields = ['type', 'vlessLink', 'server', 'serverPort', 'username', 'password', 'tcpOnly', 'tlsServerName', 'tunIndex', 'tunAddress', 'tunMtu', 'tunPriority'];
+const proxyDialog = $('#proxy-dialog');
+const proxyForm = $('#proxy-form');
+const proxyFields = ['connectionId', 'port', 'username', 'password'];
+
+let lanIp = '192.168.1.1';
+let sessionMode = 'local';
+let pendingApply = false;
+let latestUpdateVersion = '';
+let currentFile = 'config.json';
+let editingConnection;
+let editingProxy;
+let fileContents = '';
+let exportConfig = null;
+let toastTimer;
+let confirmCallback;
+let activePage = 'connections';
+
+function readProject() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(storageKey));
+    const migrated = migrateProject(saved);
+    if (migrated) return migrated;
+  } catch { /* Работа в памяти. */ }
+  for (const key of legacyKeys) {
+    try {
+      const raw = JSON.parse(localStorage.getItem(key));
+      const migrated = migrateProject(raw);
+      if (migrated) {
+        try { localStorage.setItem(storageKey, JSON.stringify(migrated)); } catch { /* Повторяемо. */ }
+        return migrated;
+      }
+    } catch { /* Следующий ключ. */ }
+  }
+  return { nextNumber: 1, connections: [], proxies: [] };
+}
+
+const project = { nextNumber: 1, connections: [], proxies: [] };
+
+function applyProject(next) {
+  project.nextNumber = next?.nextNumber || 1;
+  project.connections = Array.isArray(next?.connections) ? next.connections : [];
+  project.proxies = Array.isArray(next?.proxies) ? next.proxies : [];
+}
+
+async function api(url, options = {}) {
+  try {
+    const response = await fetch(url, {
+      credentials: 'same-origin',
+      ...options,
+      headers: { ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...options.headers },
+    });
+    let data = null;
+    try { data = await response.json(); } catch { /* Пустой ответ. */ }
+    return { ok: response.ok, status: response.status, data };
+  } catch {
+    return { ok: false, status: 0, data: null };
+  }
+}
+
+function toast(message) {
+  const element = $('#toast');
+  element.textContent = message;
+  element.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { element.hidden = true; }, 3200);
+}
+
+async function pushProject() {
+  const res = await api('/api/project', { method: 'PUT', body: JSON.stringify(project) });
+  if (res.status === 401) {
+    showLogin('Сессия истекла');
+    return;
+  }
+  if (!res.ok) {
+    toast(res.data?.error ?? 'Не удалось сохранить на сервере');
+    return;
+  }
+  setPendingApply(Boolean(res.data?.pendingApply));
+}
+
+function saveProject() {
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(project));
+  } catch { /* Игнорируем ошибку локального кэша. */ }
+  render();
+  pushProject();
+}
+
+function makeElement(tag, className, value) {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  if (value !== undefined) element.textContent = value;
+  return element;
+}
+
+function sanitizeName(value) {
+  return value.replace(/[^\p{L}\p{N} _.-]/gu, '-').replace(/^[^\p{L}\p{N}]+/u, '').slice(0, 48).trim();
+}
+
+function connInfo(connection) {
+  try {
+    const { server, port, options } = getOutbound(connection);
+    const host = server ?? options.server ?? '';
+    const p = port ?? options.server_port;
+    return host && p ? `${host} :${p}` : host || '';
+  } catch {
+    return '';
+  }
+}
+
+function deriveName(connection) {
+  try {
+    const outbound = getOutbound(connection);
+    return sanitizeName(outbound.label ?? outbound.server ?? '') ||
+      `${typeLabel[connection.type] ?? 'VPN'} ${project.connections.length + 1}`;
+  } catch {
+    return `${typeLabel[connection.type] ?? 'VPN'} ${project.connections.length + 1}`;
+  }
+}
+
+function pickAvailable(values, start, max) {
+  const taken = new Set(values);
+  for (let value = start; value <= max; value++) if (!taken.has(value)) return value;
+  for (let value = 0; value < start; value++) if (!taken.has(value)) return value;
+  return '';
+}
+
+function autoTun(excludeId) {
+  const others = project.connections.filter(c => c.id !== excludeId);
+  return { tunIndex: pickAvailable(others.map(c => c.tunIndex), 10, 99999999), tunAddress: nextTunAddress(others), tunMtu: 1400, tunPriority: 'Авто' };
+}
+
+function autoPort(excludeId) {
+  const others = project.proxies.filter(p => p.id !== excludeId).map(p => p.port);
+  return pickAvailable([0, ...others], 1080, 65535);
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('Скопировано');
+  } catch {
+    toast('Копирование недоступно');
+  }
+}
+
+
+// --- Диалог подтверждения ---
+
+function confirmAction(message, okLabel, onConfirm, okClass = 'danger') {
+  $('#confirm-message').textContent = message;
+  const okBtn = $('#confirm-ok');
+  okBtn.textContent = okLabel;
+  okBtn.className = `btn ${okClass}`;
+  confirmCallback = onConfirm;
+  $('#confirm-dialog').showModal();
+}
+function confirmDelete(message, onConfirm) {
+  confirmAction(message, 'Удалить', onConfirm, 'danger');
+}
+$('#confirm-ok').addEventListener('click', () => {
+  $('#confirm-dialog').close();
+  if (confirmCallback) confirmCallback();
+});
+
+
+// --- Рендер строк ---
+
+function iconButton(icon, title, handler, extraClass) {
+  const button = makeElement('button', `icon-btn ${extraClass ?? ''}`);
+  button.type = 'button';
+  button.title = title;
+  button.setAttribute('aria-label', title);
+  button.innerHTML = icon;
+  button.addEventListener('click', event => { event.stopPropagation(); handler(event); });
+  return button;
+}
+
+function proxyCard(proxy) {
+  const connection = project.connections.find(c => c.id === proxy.connectionId);
+  const card = makeElement('article', 'card');
+
+  const top = makeElement('div', 'card-top');
+  const title = makeElement('div', 'card-title');
+  title.append(makeElement('h3', '', proxy.name));
+  const toggle = makeElement('label', 'toggle');
+  const check = makeElement('input', '');
+  check.type = 'checkbox';
+  check.checked = proxy.enabled;
+  check.setAttribute('role', 'switch');
+  check.setAttribute('aria-label', `Включить «${proxy.name}»`);
+  check.addEventListener('change', () => { proxy.enabled = check.checked; saveProject(); });
+  toggle.append(check, makeElement('i', ''));
+  top.append(title, toggle);
+
+  const endpoint = makeElement('div', 'endpoint');
+  endpoint.append(makeElement('span', 'ip', `${lanIp} :${proxy.port}`));
+  endpoint.append(iconButton(ICONS.copy, 'Копировать адрес', () => copyText(`${lanIp}:${proxy.port}`), 'copy'));
+
+  const foot = makeElement('div', 'card-foot');
+  foot.append(makeElement('span', 'chip', typeLabel[connection?.type] ?? ''));
+  foot.append(makeElement('span', 'meta', connection?.name ?? 'Не привязано'));
+  const actions = makeElement('div', 'card-actions');
+  actions.append(
+    iconButton(ICONS.edit, 'Редактировать', () => openProxy(proxy)),
+    iconButton(ICONS.trash, 'Удалить', () => confirmDelete(`Удалить прокси «${proxy.name}»?`, () => deleteProxy(proxy)), 'danger'),
+  );
+  foot.append(actions);
+
+  card.append(top, endpoint, foot);
+  return card;
+}
+
+function vpnRow(connection) {
+  const linked = project.proxies.filter(p => p.connectionId === connection.id);
+  const row = makeElement('article', 'row');
+
+  const main = makeElement('div', 'row-main');
+  main.append(
+    makeElement('span', 'chip', typeLabel[connection.type] ?? connection.type),
+    makeElement('div', 'row-name', connection.name),
+  );
+
+  const addr = makeElement('span', 'row-addr', connInfo(connection));
+  const tun = makeElement('span', 'row-tun', hasTun(connection) ? interfaceName(connection.tunIndex) : '');
+
+  const meta = makeElement('div', 'row-meta');
+  const proxies = makeElement('div', 'row-proxies');
+  if (linked.length) {
+    for (const proxy of linked) proxies.append(makeElement('span', 'row-proxy', proxy.name));
+  } else {
+    proxies.append(makeElement('span', 'row-proxy empty-proxy', '—'));
+  }
+  meta.append(proxies);
+  const actions = makeElement('div', 'row-actions');
+  actions.append(
+    iconButton(ICONS.edit, 'Редактировать', () => openConnection(connection)),
+    iconButton(ICONS.trash, 'Удалить', () => confirmDelete(`Удалить «${connection.name}» и его прокси?`, () => deleteConnection(connection)), 'danger'),
+  );
+  const toggle = makeElement('label', 'toggle');
+  const check = makeElement('input', '');
+  check.type = 'checkbox';
+  check.checked = isConnectionEnabled(connection);
+  check.setAttribute('role', 'switch');
+  check.setAttribute('aria-label', `Включить «${connection.name}»`);
+  check.addEventListener('change', () => {
+    connection.enabled = check.checked;
+    saveProject();
+  });
+  toggle.append(check, makeElement('i', ''));
+  meta.append(actions, toggle);
+
+  row.append(main, addr, tun, meta);
+  return row;
+}
+
+function render() {
+  $('#proxy-list').replaceChildren(...project.proxies.map(proxyCard));
+  $('#proxy-empty').hidden = project.proxies.length > 0;
+  $('#vpn-list').replaceChildren(...project.connections.map(vpnRow));
+  $('#vpn-empty').hidden = project.connections.length > 0;
+  if (activePage === 'export') renderExport();
+}
+
+
+// --- Подключение (VPN) ---
+
+function setSeg(container, value) {
+  for (const button of container.querySelectorAll('button')) button.classList.toggle('on', button.dataset.type === value);
+}
+
+function renderConnType() {
+  const type = connectionForm.elements.type.value;
+  const isSocks = type === 'socks';
+  $('#conn-vless').hidden = type !== 'vless';
+  $('#conn-manual').hidden = type === 'vless';
+  $('#conn-naive-extra').hidden = type !== 'naive';
+  connectionForm.elements.tcpOnly.closest('.check-label').hidden = type !== 'socks';
+  connectionForm.elements.tunIndex.closest('.field').hidden = isSocks;
+  connectionForm.querySelector('.advanced').hidden = isSocks;
+}
+
+function openConnection(connection) {
+  editingConnection = connection?.id;
+  const values = connection ? { ...connection, tunPriority: connection.tunPriority === 'auto' ? 'Авто' : connection.tunPriority } : {
+    type: 'vless', vlessLink: '', server: '', serverPort: 443, username: '', password: '', tcpOnly: false, tlsServerName: '',
+    ...autoTun(),
+  };
+  for (const name of connectionFields) {
+    const element = connectionForm.elements[name];
+    if (element.type === 'checkbox') element.checked = Boolean(values[name]);
+    else element.value = values[name] ?? (element.type === 'number' ? '' : '');
+  }
+  connectionForm.elements.type.value = values.type;
+  setSeg($('#conn-seg'), values.type);
+  renderConnType();
+  $('#connection-title').textContent = connection?.name || 'Новое подключение';
+  $('#connection-name-input').value = connection?.name || '';
+  $('#delete-connection').hidden = !editingConnection;
+  $('#connection-error').hidden = true;
+  clearErrors(connectionForm);
+  connectionDialog.showModal();
+}
+
+function clearErrors(form) {
+  for (const control of form.querySelectorAll('[aria-invalid=true]')) control.removeAttribute('aria-invalid');
+  form.querySelectorAll('.field-error').forEach(element => element.remove());
+}
+
+function reportError(form, error) {
+  clearErrors(form);
+  const field = form.elements[error.field];
+  const label = field?.closest('.field') || field?.closest('label') || field?.closest('details');
+  if (label && !label.closest('[hidden]')) {
+    if (label.tagName === 'DETAILS') label.open = true;
+    const message = makeElement('small', 'field-error', error.message);
+    label.append(message);
+    field.setAttribute('aria-invalid', 'true');
+    field.focus();
+    return;
+  }
+  const box = form.id === 'connection-form' ? $('#connection-error') : $('#proxy-error');
+  box.textContent = error.message;
+  box.hidden = false;
+}
+
+connectionForm.addEventListener('submit', event => {
+  event.preventDefault();
+  const previous = project.connections.find(c => c.id === editingConnection);
+  const connection = Object.fromEntries(connectionFields.map(name => {
+    const element = connectionForm.elements[name];
+    return [name, element.type === 'checkbox' ? element.checked : element.type === 'number' ? element.valueAsNumber : element.value.trim()];
+  }));
+  connection.id = editingConnection ?? crypto.randomUUID();
+  connection.enabled = previous?.enabled ?? true;
+  connection.name = $('#connection-name-input').value.trim();
+  if (connection.type === 'vless') {
+    connection.server = '';
+    connection.serverPort = 0;
+    connection.username = connection.password = '';
+    connection.tcpOnly = false;
+    connection.tlsServerName = '';
+  } else {
+    connection.vlessLink = '';
+  }
+  if (!connection.name) connection.name = deriveName(connection);
+  connection.tunPriority = !connection.tunPriority || ['auto', 'авто'].includes(String(connection.tunPriority).toLowerCase()) ? 'auto' : Number(connection.tunPriority);
+  if (connection.type === 'socks') {
+    connection.tunIndex = 0;
+    connection.tunAddress = '';
+    connection.tunMtu = 0;
+  }
+  const error = validateConnection(connection, project.connections.filter(c => c.id !== connection.id));
+  if (error) return reportError(connectionForm, error);
+  if (previous) Object.assign(previous, connection);
+  else project.connections.push(connection);
+  connectionDialog.close();
+  saveProject();
+  toast('Подключение сохранено');
+});
+
+$('#delete-connection').addEventListener('click', () => {
+  confirmDelete('Удалить это подключение и его прокси?', () => {
+    deleteConnectionById(editingConnection);
+    connectionDialog.close();
+  });
+});
+
+$('#conn-seg').addEventListener('click', event => {
+  const button = event.target.closest('button[data-type]');
+  if (!button) return;
+  connectionForm.elements.type.value = button.dataset.type;
+  if (connectionForm.elements.serverPort.value === '' && button.dataset.type !== 'vless') {
+    connectionForm.elements.serverPort.value = button.dataset.type === 'socks' ? 1080 : 443;
+  }
+  setSeg($('#conn-seg'), button.dataset.type);
+  renderConnType();
+});
+
+function wirePencil(titleRow, titleEl, inputEl) {
+  titleRow.querySelector('.pencil').addEventListener('click', () => {
+    titleRow.classList.add('edit');
+    inputEl.focus();
+    inputEl.select();
+  });
+  inputEl.addEventListener('keydown', event => {
+    if (event.key === 'Enter' || event.key === 'Escape') {
+      event.preventDefault();
+      titleEl.textContent = inputEl.value.trim() || titleEl.textContent;
+      inputEl.value = titleEl.textContent;
+      titleRow.classList.remove('edit');
+    }
+  });
+}
+wirePencil($('#connection-title-row'), $('#connection-title'), $('#connection-name-input'));
+
+
+// --- Прокси ---
+
+function openProxy(proxy) {
+  if (!project.connections.length) {
+    openConnection();
+    return;
+  }
+  editingProxy = proxy?.id;
+  const select = proxyForm.elements.connectionId;
+  select.replaceChildren(...project.connections.map(c => new Option(`${c.name} · ${typeLabel[c.type]}`, c.id)));
+  proxyForm.elements.port.value = proxy?.port ?? autoPort();
+  proxyForm.elements.username.value = proxy?.username ?? '';
+  proxyForm.elements.password.value = proxy?.password ?? '';
+  select.value = proxy?.connectionId ?? (project.connections.length === 1 ? project.connections[0].id : '');
+  $('#proxy-title').textContent = proxy?.name || 'Новый прокси';
+  $('#proxy-name-input').value = proxy?.name || '';
+  $('#delete-proxy').hidden = !editingProxy;
+  $('#proxy-error').hidden = true;
+  clearErrors(proxyForm);
+  proxyDialog.showModal();
+}
+
+proxyForm.addEventListener('submit', event => {
+  event.preventDefault();
+  const previous = project.proxies.find(p => p.id === editingProxy);
+  const proxy = Object.fromEntries(proxyFields.map(name => {
+    const element = proxyForm.elements[name];
+    return [name, element.type === 'number' ? element.valueAsNumber : element.value.trim()];
+  }));
+  proxy.id = editingProxy ?? crypto.randomUUID();
+  proxy.name = $('#proxy-name-input').value.trim() || `Прокси ${project.nextNumber}`;
+  proxy.auth = Boolean(proxy.username || proxy.password);
+  if (!proxy.auth) proxy.username = proxy.password = '';
+  proxy.enabled = previous?.enabled ?? true;
+  const error = validateProxy(proxy, project.proxies.filter(p => p.id !== proxy.id), project.connections);
+  if (error) return reportError(proxyForm, error);
+  if (previous) Object.assign(previous, proxy);
+  else {
+    project.proxies.push(proxy);
+    project.nextNumber += 1;
+  }
+  proxyDialog.close();
+  saveProject();
+  toast('Прокси сохранён');
+});
+
+$('#delete-proxy').addEventListener('click', () => {
+  confirmDelete('Удалить этот прокси?', () => {
+    deleteProxyById(editingProxy);
+    proxyDialog.close();
+  });
+});
+
+wirePencil($('#proxy-title-row'), $('#proxy-title'), $('#proxy-name-input'));
+
+
+// --- Удаление ---
+
+function deleteConnectionById(id) {
+  project.connections = project.connections.filter(c => c.id !== id);
+  project.proxies = project.proxies.filter(p => p.connectionId !== id);
+  saveProject();
+  toast('Подключение удалено');
+}
+
+function deleteProxyById(id) {
+  project.proxies = project.proxies.filter(p => p.id !== id);
+  saveProject();
+  toast('Прокси удалён');
+}
+
+function deleteConnection(connection) { deleteConnectionById(connection.id); }
+function deleteProxy(proxy) { deleteProxyById(proxy.id); }
+
+
+// --- Панель действий и навигация ---
+
+const addBtn = $('#add-btn');
+const addMenu = $('#add-menu');
+function setAddMenu(open) {
+  addMenu.hidden = !open;
+  addBtn.setAttribute('aria-expanded', String(open));
+}
+addBtn.addEventListener('click', event => {
+  event.stopPropagation();
+  setAddMenu(addMenu.hidden);
+});
+document.addEventListener('click', event => {
+  if (!addMenu.hidden && !event.target.closest('.menu-wrap')) setAddMenu(false);
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !addMenu.hidden) setAddMenu(false);
+});
+
+$('#add-proxy').addEventListener('click', () => { setAddMenu(false); openProxy(); });
+$('#add-vpn').addEventListener('click', () => { setAddMenu(false); openConnection(); });
+$('#empty-add-proxy').addEventListener('click', () => openProxy());
+$('#empty-add-vpn').addEventListener('click', () => openConnection());
+$('#logout-btn').addEventListener('click', async () => {
+  await api('/api/logout', { method: 'POST' });
+  showLogin();
+});
+
+// Переключение бокового меню (сворачивание / мобильная панель).
+const sidebarToggle = $('#sidebar-toggle');
+sidebarToggle.setAttribute('aria-expanded', String(!document.documentElement.classList.contains('sidebar-collapsed')));
+sidebarToggle.addEventListener('click', () => {
+  const collapsed = document.documentElement.classList.toggle('sidebar-collapsed');
+  try { localStorage.setItem('sidebar-collapsed', collapsed ? '1' : '0'); } catch { /* Без хранилища. */ }
+  sidebarToggle.setAttribute('aria-expanded', String(!collapsed));
+});
+$('#mobile-sidebar-toggle').addEventListener('click', () => {
+  document.documentElement.classList.toggle('sidebar-open');
+});
+
+for (const button of document.querySelectorAll('[data-close]')) {
+  button.addEventListener('click', () => button.closest('dialog').close());
+}
+
+
+// --- Экспорт ---
+
+function maskSecrets(value) {
+  if (Array.isArray(value)) return value.map(maskSecrets);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [
+      key, /pass|user|uuid|secret|token|key|auth|short_id|headers/i.test(key) ? '••••••' : maskSecrets(item),
+    ]));
+  }
+  return value;
+}
+
+function highlightTokens(contents, pattern, classify) {
+  const fragment = document.createDocumentFragment();
+  let end = 0;
+  for (const match of contents.matchAll(pattern)) {
+    fragment.append(contents.slice(end, match.index));
+    classify(match, fragment);
+    end = match.index + match[0].length;
+  }
+  fragment.append(contents.slice(end));
+  return fragment;
+}
+
+function showCode(contents, isJson) {
+  const preview = $('#file-preview');
+  if (isJson && contents.startsWith('{')) {
+    const jsonTokens = /("(?:[^"\\]|\\.)*")(\s*:)|("(?:[^"\\]|\\.)*")|\b(true|false|null)\b|(-?\d+(?:\.\d+)?)|([{}\[\],])/g;
+    preview.replaceChildren(highlightTokens(contents, jsonTokens, (match, fragment) => {
+      if (match[1]) {
+        fragment.append(makeElement('span', 'syntax-key', match[1]), makeElement('span', 'syntax-punct', match[2]));
+      } else if (match[3]) {
+        fragment.append(makeElement('span', 'syntax-string', match[3]));
+      } else if (match[4]) {
+        fragment.append(makeElement('span', 'syntax-keyword', match[4]));
+      } else if (match[5]) {
+        fragment.append(makeElement('span', 'syntax-value', match[5]));
+      } else {
+        fragment.append(makeElement('span', 'syntax-punct', match[6]));
+      }
+    }));
+    return;
+  }
+  if (!isJson && contents.startsWith('#!')) {
+    const shTokens = /(#[^\n]*)|("(?:[^"\\]|\\.)*"|'[^']*')|(\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|\$\d)|\b(if|then|else|elif|fi|case|esac|for|in|do|done|while|return|exit|read|continue|break)\b|\b(\d+)\b/g;
+    preview.replaceChildren(highlightTokens(contents, shTokens, (match, fragment) => {
+      const className = match[1] ? 'syntax-comment' : match[2] ? 'syntax-string' : match[3] ? 'syntax-key' : match[4] ? 'syntax-keyword' : 'syntax-value';
+      fragment.append(makeElement('span', className, match[0]));
+    }));
+    return;
+  }
+  preview.textContent = contents;
+}
+
+function renderExport() {
+  const isJson = currentFile === 'config.json';
+  const config = buildConfig(project.connections, project.proxies, 'keenetic');
+  exportConfig = config;
+
+  $('#file-name').textContent = currentFile;
+  for (const button of document.querySelectorAll('[data-file]')) button.classList.toggle('on', button.dataset.file === currentFile);
+
+  fileContents = '';
+  let preview = 'Добавьте прокси или подключение для экспорта.';
+  if (config && isJson) {
+    fileContents = `${JSON.stringify(config, null, 2)}\n`;
+    preview = JSON.stringify(maskSecrets(config), null, 2);
+  } else if (config) {
+    fileContents = currentFile === 'S40tuns' ? buildTunScript(project.connections) : singBoxScript;
+    preview = fileContents;
+  }
+  showCode(preview, isJson);
+  $('#copy-file').disabled = !fileContents;
+  $('#download-preview').disabled = !fileContents;
+  $('#apply-router').disabled = !config;
+}
+
+for (const button of document.querySelectorAll('[data-file]')) {
+  button.addEventListener('click', () => {
+    currentFile = button.dataset.file;
+    renderExport();
+  });
+}
+
+$('#copy-file').addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(fileContents);
+    toast('Скопировано');
+  } catch {
+    toast('Копирование недоступно');
+  }
+});
+
+function download(blob, fileName) {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = fileName;
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  toast(`${fileName} сохранён`);
+}
+function downloadCurrentFile() {
+  const type = currentFile === 'config.json' ? 'application/json' : 'text/plain';
+  download(new Blob([fileContents], { type }), currentFile);
+}
+$('#download-preview').addEventListener('click', downloadCurrentFile);
+
+const applyBtn = $('#apply-router');
+const applyBanner = $('#apply-banner');
+const applyBannerBtn = $('#apply-banner-btn');
+
+function setPendingApply(value) {
+  pendingApply = Boolean(value);
+  applyBanner.hidden = !(sessionMode === 'keenetic' && pendingApply);
+}
+
+async function applyToRouter(triggerBtn) {
+  let config;
+  try {
+    config = buildConfig(project.connections, project.proxies, 'keenetic');
+  } catch (error) {
+    toast(error.message);
+    return;
+  }
+  if (!config) {
+    toast('Нет включённых подключений или прокси для применения');
+    return;
+  }
+  triggerBtn.disabled = true;
+  const res = await api('/api/apply', {
+    method: 'POST',
+    body: JSON.stringify({
+      config,
+      tunScript: buildTunScript(project.connections),
+      singBoxScript,
+    }),
+  });
+  triggerBtn.disabled = false;
+  if (res.status === 401) return showLogin('Сессия истекла');
+  if (res.ok) {
+    setPendingApply(false);
+    toast('Конфигурация применена на роутере');
+  } else {
+    toast(res.data?.error ?? 'Ошибка применения');
+  }
+}
+
+applyBtn.addEventListener('click', () => applyToRouter(applyBtn));
+applyBannerBtn.addEventListener('click', () => applyToRouter(applyBannerBtn));
+
+
+// --- Настройки и обновления ---
+
+const autoUpdateToggle = $('#auto-update-toggle');
+const checkUpdatesBtn = $('#check-updates-btn');
+const installUpdateBtn = $('#install-update-btn');
+const updateCoreBtn = $('#update-core-btn');
+
+async function loadSettings() {
+  const res = await api('/api/settings');
+  if (res.status === 401) return showLogin();
+  if (res.ok && res.data) {
+    autoUpdateToggle.checked = Boolean(res.data.autoUpdate);
+    setPendingApply(Boolean(res.data.pendingApply));
+  }
+  $('#core-update-box').hidden = sessionMode !== 'keenetic';
+}
+
+autoUpdateToggle.addEventListener('change', async () => {
+  const res = await api('/api/settings', {
+    method: 'PUT',
+    body: JSON.stringify({ autoUpdate: autoUpdateToggle.checked }),
+  });
+  if (res.status === 401) return showLogin('Сессия истекла');
+  if (!res.ok) {
+    autoUpdateToggle.checked = !autoUpdateToggle.checked;
+    toast(res.data?.error ?? 'Не удалось сохранить настройку');
+    return;
+  }
+  toast(autoUpdateToggle.checked ? 'Автообновление включено (раз в сутки)' : 'Автообновление выключено');
+});
+
+checkUpdatesBtn.addEventListener('click', async () => {
+  checkUpdatesBtn.disabled = true;
+  const res = await api('/api/updates/check');
+  checkUpdatesBtn.disabled = false;
+  if (res.status === 401) return showLogin('Сессия истекла');
+  if (!res.ok) {
+    toast(res.data?.error ?? 'Не удалось проверить обновления');
+    return;
+  }
+  const info = res.data;
+  latestUpdateVersion = info.latestVersion || '';
+  $('#update-result').hidden = false;
+  $('#update-status-title').textContent = info.hasUpdate
+    ? `Доступна новая версия v${info.latestVersion}`
+    : `Установлена актуальная версия v${info.currentVersion}`;
+  $('#update-status-meta').textContent = `Текущая: v${info.currentVersion} · На GitHub: v${info.latestVersion}`;
+  installUpdateBtn.hidden = !info.hasUpdate;
+  const notes = $('#update-notes');
+  notes.textContent = info.releaseNotes || '';
+  notes.hidden = !(info.hasUpdate && info.releaseNotes);
+  if (info.core) {
+    $('#core-version-meta').textContent = `${info.core.current}${info.core.archive ? ` · последний релиз: ${info.core.archive}` : ''}`;
+  }
+});
+
+installUpdateBtn.addEventListener('click', () => {
+  const current = $('#app-version').textContent;
+  confirmAction(
+    `Обновить KVN Link (${current} → v${latestUpdateVersion})? Текущие настройки будут сохранены.`,
+    'Обновить',
+    async () => {
+      installUpdateBtn.disabled = true;
+      const res = await api('/api/updates/apply', {
+        method: 'POST',
+        body: JSON.stringify({ version: latestUpdateVersion }),
+      });
+      installUpdateBtn.disabled = false;
+      if (res.status === 401) return showLogin('Сессия истекла');
+      if (res.ok) {
+        toast('Обновление установлено, перезапуск панели…');
+        setTimeout(() => location.reload(), 3000);
+      } else {
+        toast(res.data?.error ?? 'Ошибка обновления');
+      }
+    },
+    'blue-solid',
+  );
+});
+
+updateCoreBtn.addEventListener('click', async () => {
+  updateCoreBtn.disabled = true;
+  const res = await api('/api/updates/core', { method: 'POST' });
+  updateCoreBtn.disabled = false;
+  if (res.status === 401) return showLogin('Сессия истекла');
+  if (res.ok) {
+    toast(res.data?.output || 'Ядро sing-box-lx обновлено');
+  } else {
+    toast(res.data?.error ?? 'Ошибка обновления ядра');
+  }
+});
+
+
+// --- Авторизация и загрузка ---
+
+const authView = $('#auth-view');
+const appShell = $('#app-shell');
+const loginForm = $('#login-form');
+const loginError = $('#login-error');
+const passInput = $('#login-pass');
+const passToggle = $('#pass-toggle');
+
+passToggle.addEventListener('click', () => {
+  const shown = passInput.type === 'text';
+  passInput.type = shown ? 'password' : 'text';
+  passToggle.setAttribute('aria-pressed', String(!shown));
+  passToggle.innerHTML = shown ? ICONS.eye : ICONS.eyeOff;
+});
+
+function showLogin(message = '') {
+  appShell.hidden = true;
+  authView.hidden = false;
+  passInput.value = '';
+  loginError.textContent = message;
+  loginError.hidden = !message;
+  $('#login-user').focus();
+}
+
+function updateSessionInfo(info) {
+  sessionMode = info?.mode || 'local';
+  const host = location.hostname;
+  const remoteHost = host && host !== '127.0.0.1' && host !== 'localhost' ? host : '';
+  lanIp = (info?.lanIp && info.lanIp !== '127.0.0.1') ? info.lanIp : (remoteHost || '192.168.1.1');
+  applyBtn.hidden = sessionMode !== 'keenetic';
+  $('#local-auth-hint').hidden = sessionMode !== 'local';
+  setPendingApply(Boolean(info?.pendingApply));
+}
+
+async function enterApp() {
+  const res = await api('/api/project');
+  if (res.status === 401) return showLogin();
+  const remote = migrateProject(res.data?.project);
+  if (remote) {
+    applyProject(remote);
+  } else {
+    const local = readProject();
+    applyProject(local);
+    if (local.connections.length || local.proxies.length) await pushProject();
+  }
+  setPendingApply(Boolean(res.data?.pendingApply));
+  authView.hidden = true;
+  appShell.hidden = false;
+  render();
+  setPage();
+}
+
+loginForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  const login = loginForm.elements.login.value.trim();
+  const password = loginForm.elements.password.value;
+  if (!login || !password) {
+    loginError.textContent = 'Введите логин и пароль';
+    loginError.hidden = false;
+    return;
+  }
+  const submit = $('#login-submit');
+  submit.disabled = true;
+  loginError.hidden = true;
+  try {
+    const res = await api('/api/login', { method: 'POST', body: JSON.stringify({ login, password }) });
+    if (!res.ok) {
+      loginError.textContent = res.data?.error ?? (res.status === 0 ? 'Сервер не отвечает — перезапустите npm start' : 'Ошибка входа');
+      loginError.hidden = false;
+      return;
+    }
+    updateSessionInfo(res.data);
+    await enterApp();
+  } catch (error) {
+    loginError.textContent = error?.message || 'Ошибка входа';
+    loginError.hidden = false;
+  } finally {
+    submit.disabled = false;
+  }
+});
+
+
+// --- Навигация ---
+
+function setPage() {
+  const requested = location.hash.slice(1);
+  activePage = ['connections', 'export', 'settings'].includes(requested) ? requested : 'connections';
+  for (const link of document.querySelectorAll('[data-nav]')) {
+    if (link.dataset.nav === activePage) link.classList.add('active');
+    else link.classList.remove('active');
+  }
+  for (const page of document.querySelectorAll('.page')) page.hidden = page.id !== activePage;
+  document.documentElement.classList.remove('sidebar-open');
+  if (activePage === 'export') renderExport();
+  if (activePage === 'settings') loadSettings();
+  window.scrollTo(0, 0);
+}
+
+window.addEventListener('hashchange', setPage);
+
+(async () => {
+  const res = await api('/api/session');
+  updateSessionInfo(res.data);
+  if (!res.ok) {
+    applyProject(readProject());
+    authView.hidden = true;
+    appShell.hidden = false;
+    render();
+    setPage();
+    toast('Локальный режим без /api — перезапустите npm start');
+    return;
+  }
+  if (res.data?.authenticated) await enterApp();
+  else showLogin();
+})();

@@ -1,0 +1,357 @@
+<!doctype html>
+<html lang="ru" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0d121e">
+  <title>KVN Link — подключения sing-box</title>
+  <script src="/theme.js"></script>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <!-- Авторизация -->
+  <section id="auth-view" class="auth-screen" hidden>
+    <div class="auth-card">
+      <div class="auth-head">
+        <h1>KVN <span class="accent">Link</span></h1>
+        <p class="auth-sub">Вход учётной записью роутера Keenetic</p>
+      </div>
+      <form id="login-form" novalidate>
+        <div class="field">
+          <label for="login-user">Логин</label>
+          <input id="login-user" name="login" autocomplete="username" required>
+        </div>
+        <div class="field">
+          <label for="login-pass">Пароль</label>
+          <div class="pass-wrap">
+            <input id="login-pass" name="password" type="password" autocomplete="current-password" required>
+            <button type="button" class="pass-toggle" id="pass-toggle" aria-label="Показать пароль" aria-pressed="false">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+          </div>
+        </div>
+        <p class="form-error" id="login-error" role="alert" hidden></p>
+        <button type="submit" class="btn auth-submit" id="login-submit">Войти</button>
+        <p class="auth-hint" id="local-auth-hint" hidden>Локальный тест: <span>admin</span> / <span>admin</span></p>
+      </form>
+    </div>
+  </section>
+
+  <div id="app-shell" class="app-shell" hidden>
+  <!-- Шапка -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none">
+          <path d="M7.7 12H10m0 0C12.8 12 13.2 6.5 16.3 6.5M10 12C12.8 12 13.2 17.5 16.3 17.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          <circle cx="5.5" cy="12" r="2.2" fill="currentColor"/>
+          <circle cx="18.5" cy="6.5" r="2.2" fill="currentColor"/>
+          <circle cx="18.5" cy="17.5" r="2.2" stroke="currentColor" stroke-width="1.9"/>
+        </svg>
+      </div>
+      <div class="brand-text">
+        <span class="brand-name">KVN <span class="accent">Link</span></span>
+        <span class="brand-sub">v{{VERSION}}</span>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <button class="round-btn mobile-menu-btn" id="mobile-sidebar-toggle" type="button" aria-label="Меню">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <!-- Боковое меню -->
+    <aside class="sidebar" id="sidebar">
+      <nav class="nav" aria-label="Разделы">
+        <a href="#connections" data-nav="connections" class="active" data-label="Подключения">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M4 6h16M4 12h10M4 18h16"/></svg>
+          <span>Подключения</span>
+        </a>
+        <a href="#export" data-nav="export" data-label="Экспорт">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M12 3v12m0 0l-4-4m4 4l4-4M5 21h14"/></svg>
+          <span>Экспорт</span>
+        </a>
+        <a href="#settings" data-nav="settings" data-label="Настройки">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3h.1a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8v.1a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"/></svg>
+          <span>Настройки</span>
+        </a>
+      </nav>
+      <div class="side-foot">
+        <button class="side-link" id="theme-toggle" type="button" data-label="Тема">
+          <span class="theme-icon"></span>
+          <span>Тема</span>
+        </button>
+        <button class="side-link" id="sidebar-toggle" type="button" data-label="Меню" aria-label="Свернуть меню" aria-expanded="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+          <span>Меню</span>
+        </button>
+        <button class="side-link" id="logout-btn" type="button" data-label="Выход">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M10 4H7a2 2 0 00-2 2v12a2 2 0 002 2h3"/><path d="M9 12h10m0 0l-3.5-3.5M19 12l-3.5 3.5"/></svg>
+          <span>Выход</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Основная область -->
+    <main class="main">
+      <div id="connections" class="page">
+        <div class="content">
+          <!-- Баннер применения на роутере -->
+          <div class="apply-banner" id="apply-banner" hidden>
+            <span class="apply-banner-text">Есть неприменённые изменения для роутера</span>
+            <button type="button" class="code-btn apply" id="apply-banner-btn">Применить</button>
+          </div>
+
+          <!-- Панель действий -->
+          <div class="action-panel">
+            <div class="menu-wrap">
+              <button type="button" class="add-icon-btn" id="add-btn" aria-label="Добавить" title="Добавить" aria-haspopup="menu" aria-expanded="false">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+              </button>
+              <div class="add-menu" id="add-menu" role="menu" hidden>
+                <button type="button" role="menuitem" id="add-proxy">
+                  <span class="ic green"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><circle cx="7" cy="7" r="1"/><circle cx="7" cy="17" r="1"/></svg></span>
+                  <span>Прокси</span>
+                </button>
+                <button type="button" role="menuitem" id="add-vpn">
+                  <span class="ic blue"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 010 18a15 15 0 010-18"/></svg></span>
+                  <span>VPN</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <section class="group">
+            <div class="group-head"><h2>Proxy</h2><span class="group-hint">адрес для устройств в сети</span></div>
+            <div class="grid" id="proxy-list"></div>
+            <div class="empty" id="proxy-empty" hidden>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 2a10 10 0 100 20 10 10 0 000-20zM8 12h8M12 8v8"/></svg>
+              <p>Прокси пока нет</p>
+              <button type="button" class="add-btn green" id="empty-add-proxy"><span class="plus">+</span> добавить прокси</button>
+            </div>
+          </section>
+
+          <section class="group">
+            <div class="group-head"><h2>VPN</h2><span class="group-hint">куда уходят прокси</span></div>
+            <div class="rows" id="vpn-list"></div>
+            <div class="empty" id="vpn-empty" hidden>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 010 18a15 15 0 010-18"/></svg>
+              <p>Подключений пока нет</p>
+              <button type="button" class="add-btn blue" id="empty-add-vpn"><span class="plus">+</span> добавить VPN</button>
+            </div>
+          </section>
+        </div>
+      </div>
+
+      <div id="export" class="page" hidden>
+        <div class="content">
+          <section class="group">
+            <div class="panel">
+              <div class="file-tabs" id="file-tabs">
+                <button type="button" data-file="config.json" class="on">config.json</button>
+                <button type="button" data-file="S40tuns">S40tuns</button>
+                <button type="button" data-file="S99sing-box">S99sing-box</button>
+              </div>
+              <div class="code-panel">
+                <div class="code-header">
+                  <strong id="file-name">config.json</strong>
+                  <div class="code-actions">
+                    <button type="button" class="code-btn" id="copy-file">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 012-2h10"/></svg>
+                      Копировать
+                    </button>
+                    <button type="button" class="code-btn accent" id="download-preview">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M12 3v12m0 0l-4-4m4 4l4-4M5 21h14"/></svg>
+                      Скачать
+                    </button>
+                    <button type="button" class="code-btn apply" id="apply-router" hidden>
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M5 13l4 4L19 7"/></svg>
+                      Применить
+                    </button>
+                  </div>
+                </div>
+                <pre tabindex="0"><code id="file-preview"></code></pre>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+
+      <div id="settings" class="page" hidden>
+        <div class="content">
+          <section class="group">
+            <div class="group-head"><h2>Обновление</h2><span class="group-hint">v{{VERSION}}</span></div>
+            <div class="settings-card">
+              <div class="settings-row">
+                <div class="settings-info">
+                  <strong>KVN Link</strong>
+                  <span class="settings-meta">Текущая версия: <code id="app-version">v{{VERSION}}</code> · <a class="accent" href="https://github.com/denash-git/KVNLink" target="_blank" rel="noopener noreferrer">GitHub</a></span>
+                </div>
+                <button type="button" class="code-btn accent" id="check-updates-btn">Проверить обновления</button>
+              </div>
+              <div class="settings-row">
+                <div class="settings-info">
+                  <strong>Автообновление</strong>
+                  <span class="settings-meta">Проверка нового релиза раз в сутки и автоматическая установка на роутере</span>
+                </div>
+                <label class="toggle">
+                  <input type="checkbox" id="auto-update-toggle" role="switch" aria-label="Автообновление">
+                  <i></i>
+                </label>
+              </div>
+              <div class="update-box" id="update-result" hidden>
+                <div class="settings-row">
+                  <div class="settings-info">
+                    <strong id="update-status-title"></strong>
+                    <span class="settings-meta" id="update-status-meta"></span>
+                  </div>
+                  <button type="button" class="code-btn apply" id="install-update-btn" hidden>Обновить сейчас</button>
+                </div>
+                <pre class="update-notes" id="update-notes" hidden></pre>
+              </div>
+              <div class="settings-row" id="core-update-box" hidden>
+                <div class="settings-info">
+                  <strong>Ядро sing-box-lx</strong>
+                  <span class="settings-meta" id="core-version-meta">Проверка версии ядра на роутере</span>
+                </div>
+                <button type="button" class="code-btn" id="update-core-btn">Обновить ядро</button>
+              </div>
+            </div>
+          </section>
+
+          <section class="group">
+            <div class="group-head"><h2>О программе и благодарности</h2></div>
+            <div class="settings-card">
+              <p class="about-text">
+                <strong>KVN Link</strong> — веб-конструктор и панель управления подключениями <code>sing-box</code> для роутеров Keenetic с Entware.
+                Поднимает VPN-туннели (VLESS, NaiveProxy, SOCKS5) и локальные SOCKS5-прокси, настраивает интерфейсы <code>OpkgTun*</code>
+                и применяет конфигурацию на роутере с проверкой и откатом при ошибке.
+              </p>
+              <div class="credits-list">
+                <a class="credit-item" href="https://github.com/SagerNet/sing-box" target="_blank" rel="noopener noreferrer">
+                  <strong>SagerNet / sing-box</strong>
+                  <span>Универсальное прокси-ядро</span>
+                </a>
+                <a class="credit-item" href="https://github.com/Leadaxe/sing-box-lx" target="_blank" rel="noopener noreferrer">
+                  <strong>Leadaxe / sing-box-lx</strong>
+                  <span>Форк с поддержкой XHTTP и сборками для Entware</span>
+                </a>
+                <a class="credit-item" href="https://github.com/Ground-Zerro/HydraRoute" target="_blank" rel="noopener noreferrer">
+                  <strong>Ground-Zerro / HydraRoute</strong>
+                  <span>HydraRoute Neo — доменная маршрутизация через OpkgTun и вдохновение интерфейса</span>
+                </a>
+                <a class="credit-item" href="https://github.com/Entware/Entware" target="_blank" rel="noopener noreferrer">
+                  <strong>Entware</strong>
+                  <span>Пакетная среда /opt для роутеров Keenetic</span>
+                </a>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- Подвал -->
+  <footer class="footer">
+    <span class="footer-info">for Keenetic</span>
+  </footer>
+  </div>
+
+  <!-- Диалог: подключение -->
+  <dialog id="connection-dialog" aria-labelledby="connection-title">
+    <form id="connection-form" novalidate>
+      <div class="modal-head">
+        <div class="title-row" id="connection-title-row">
+          <h2 id="connection-title">Новое подключение</h2>
+          <button type="button" class="pencil" id="connection-pencil" aria-label="Изменить название"><svg viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.75"/><circle cx="12" cy="12" r="1.75"/><circle cx="12" cy="19" r="1.75"/></svg></button>
+          <input id="connection-name-input" maxlength="48" autocomplete="off">
+        </div>
+        <button type="button" class="icon-btn" data-close aria-label="Закрыть"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      </div>
+      <div class="modal-body">
+        <div class="seg" id="conn-seg">
+          <button type="button" data-type="vless" class="on">VLESS</button>
+          <button type="button" data-type="naive">NaiveProxy</button>
+          <button type="button" data-type="socks">SOCKS5</button>
+        </div>
+        <input type="hidden" name="type" value="vless">
+        <div class="field" id="conn-vless"><label>Ссылка VLESS</label><textarea name="vlessLink" spellcheck="false" placeholder="vless://…"></textarea></div>
+        <div id="conn-manual" hidden>
+          <div class="row-2">
+            <div class="field"><label>Сервер</label><input name="server" placeholder="example.com" autocomplete="off"></div>
+            <div class="field"><label>Порт</label><input name="serverPort" type="number" value="443" min="1" max="65535"></div>
+          </div>
+          <div class="row-2">
+            <div class="field"><label>Логин <span class="opt">· необязательно</span></label><input name="username" autocomplete="off" placeholder="—"></div>
+            <div class="field"><label>Пароль <span class="opt">· необязательно</span></label><input name="password" type="password" autocomplete="new-password" placeholder="—"></div>
+          </div>
+          <label class="check-label"><input name="tcpOnly" type="checkbox"> Только TCP</label>
+          <div class="field" id="conn-naive-extra" hidden><label>Имя сервера для TLS <span class="opt">· необязательно</span></label><input name="tlsServerName" autocomplete="off" placeholder="По умолчанию как сервер"></div>
+        </div>
+        <div class="field"><label>Интерфейс OpkgTun <span class="opt">· назначается сам</span></label><input name="tunIndex" type="number" min="0" max="99999999"></div>
+        <details class="advanced">
+          <summary>Дополнительно</summary>
+          <div class="field"><label>IPv4 / CIDR <span class="opt">· авто</span></label><input name="tunAddress" placeholder="172.16.100.1/30"></div>
+          <div class="row-2">
+            <div class="field"><label>MTU <span class="opt">· авто</span></label><input name="tunMtu" type="number" min="576" max="65535"></div>
+            <div class="field"><label>Приоритет <span class="opt">· авто</span></label><input name="tunPriority" placeholder="Авто"></div>
+          </div>
+        </details>
+        <p class="form-error" id="connection-error" role="alert" hidden></p>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn danger" id="delete-connection" hidden>Удалить</button>
+        <span class="spacer"></span>
+        <button type="button" class="btn ghost" data-close>Отмена</button>
+        <button type="submit" class="btn blue-solid">Создать</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Диалог: прокси -->
+  <dialog id="proxy-dialog" aria-labelledby="proxy-title">
+    <form id="proxy-form" novalidate>
+      <div class="modal-head">
+        <div class="title-row" id="proxy-title-row">
+          <h2 id="proxy-title">Новый прокси</h2>
+          <button type="button" class="pencil" id="proxy-pencil" aria-label="Изменить название"><svg viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.75"/><circle cx="12" cy="12" r="1.75"/><circle cx="12" cy="19" r="1.75"/></svg></button>
+          <input id="proxy-name-input" maxlength="48" autocomplete="off">
+        </div>
+        <button type="button" class="icon-btn" data-close aria-label="Закрыть"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      </div>
+      <div class="modal-body">
+        <div class="field"><label>Подключение</label><select name="connectionId"></select></div>
+        <div class="field"><label>Порт <span class="opt">· назначается сам</span></label><input name="port" type="number" min="1" max="65535"></div>
+        <div class="row-2">
+          <div class="field"><label>Логин <span class="opt">· необязательно</span></label><input name="username" autocomplete="off" placeholder="—"></div>
+          <div class="field"><label>Пароль <span class="opt">· необязательно</span></label><input name="password" type="password" autocomplete="new-password" placeholder="—"></div>
+        </div>
+        <p class="form-error" id="proxy-error" role="alert" hidden></p>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn danger" id="delete-proxy" hidden>Удалить</button>
+        <span class="spacer"></span>
+        <button type="button" class="btn ghost" data-close>Отмена</button>
+        <button type="submit" class="btn blue-solid">Создать</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Диалог подтверждения -->
+  <dialog id="confirm-dialog" aria-labelledby="confirm-message">
+    <div class="confirm-body">
+      <p id="confirm-message">Удалить?</p>
+      <div class="confirm-actions">
+        <button type="button" class="btn ghost" data-close>Отмена</button>
+        <button type="button" class="btn danger" id="confirm-ok">Удалить</button>
+      </div>
+    </div>
+  </dialog>
+
+  <output id="toast" class="toast" aria-live="polite" hidden></output>
+</body>
+</html>

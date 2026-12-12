@@ -1,0 +1,353 @@
+#!/bin/sh
+# CGI-бэкенд KVN Link для Keenetic Entware (lighttpd + mod_cgi).
+PATH=/opt/sbin:/opt/bin:/opt/usr/sbin:/opt/usr/bin:/usr/sbin:/usr/bin:/sbin:/bin
+umask 077
+
+data_dir=${KVN_LINK_DATA_DIR:-/opt/etc/kvn-link}
+project_file=$data_dir/project.json
+settings_file=$data_dir/settings.json
+run_dir=/opt/var/run/kvn-link
+sessions_dir=$run_dir/sessions
+version_file=/opt/share/www/kvn-link/version
+kvn_cli=${KVN_LINK_CLI:-/opt/bin/kvn-link}
+repo=${KVN_LINK_REPO:-denash-git/KVNLink}
+SESSION_TTL=86400
+
+mkdir -p "$data_dir" "$sessions_dir" 2>/dev/null
+
+json_reply() {
+    status=$1
+    body=$2
+    cookie=$3
+    printf 'Status: %s\r\n' "$status"
+    printf 'Content-Type: application/json; charset=utf-8\r\n'
+    printf 'Cache-Control: no-store\r\n'
+    [ -z "$cookie" ] || printf 'Set-Cookie: %s\r\n' "$cookie"
+    printf '\r\n%s' "$body"
+    exit 0
+}
+
+read_body() {
+    case "$CONTENT_LENGTH" in
+        ''|*[!0-9]*) return 0 ;;
+        0) return 0 ;;
+    esac
+    head -c "$CONTENT_LENGTH" 2>/dev/null
+}
+
+read_settings() {
+    if [ -r "$settings_file" ]; then
+        jq -c '{
+            autoUpdate: (.autoUpdate // false),
+            pendingApply: (.pendingApply // false),
+            lastCheckedAt: (.lastCheckedAt // null),
+            latestKnownVersion: (.latestKnownVersion // null)
+        }' "$settings_file" 2>/dev/null && return 0
+    fi
+    printf '{"autoUpdate":false,"pendingApply":false,"lastCheckedAt":null,"latestKnownVersion":null}'
+}
+
+write_settings_patch() {
+    patch=$1
+    cur=$(read_settings)
+    tmp=$(mktemp "$data_dir/.settings.XXXXXX") || return 1
+    printf '%s\n%s\n' "$cur" "$patch" | jq -s '.[0] * .[1]' > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$settings_file" || {
+        rm -f "$tmp"
+        return 1
+    }
+}
+
+detect_lan_ip() {
+    dev=${KVN_LINK_LAN_DEVICE:-${KVN_ROUTE_LAN_DEVICE:-br0}}
+    ip -o -4 addr show dev "$dev" 2>/dev/null | awk '$3=="inet" && / scope global/ && !/ secondary / {
+        split($4, a, "/"); print a[1]; exit
+    }'
+}
+
+detect_rci_url() {
+    if [ -n "$KVN_LINK_RCI_URL" ]; then
+        printf '%s' "${KVN_LINK_RCI_URL%/}"
+        return 0
+    fi
+    port=$(/bin/ndmc -c 'show ip http' 2>/dev/null | awk '$1 == "port" && $2 ~ /^[0-9]+$/ { print $2; exit }')
+    [ -n "$port" ] || port=80
+    printf 'http://127.0.0.1:%s' "$port"
+}
+
+auth_keenetic() {
+    login=$1
+    password=$2
+    rci=$(detect_rci_url)
+    hdr=$(mktemp "$run_dir/rci.XXXXXX") || return 2
+    if ! curl -sS -o /dev/null -D "$hdr" --connect-timeout 3 --max-time 5 "$rci/auth"; then
+        rm -f "$hdr"
+        return 2
+    fi
+    realm=$(awk -F': ' 'tolower($1)=="x-ndm-realm"{gsub(/\r/,"",$2); print $2; exit}' "$hdr")
+    challenge=$(awk -F': ' 'tolower($1)=="x-ndm-challenge"{gsub(/\r/,"",$2); print $2; exit}' "$hdr")
+    rm -f "$hdr"
+    [ -n "$realm" ] && [ -n "$challenge" ] || return 2
+
+    md5=$(printf '%s:%s:%s' "$login" "$realm" "$password" | md5sum | awk '{print $1}')
+    sha=$(printf '%s%s' "$challenge" "$md5" | sha256sum | awk '{print $1}')
+    payload=$(jq -nc --arg l "$login" --arg p "$sha" '{login:$l, password:$p}')
+    code=$(curl -sS -o /dev/null -w '%{http_code}' --connect-timeout 3 --max-time 5 \
+        -H 'Content-Type: application/json' -d "$payload" "$rci/auth") || return 2
+    [ "$code" = 200 ]
+}
+
+cookie_sid() {
+    printf '%s' "$HTTP_COOKIE" | tr ';' '\n' | sed -n 's/^[[:space:]]*kvn_link_sid=\([a-f0-9]\{32\}\)[[:space:]]*$/\1/p' | head -n 1
+}
+
+current_user() {
+    sid=$(cookie_sid)
+    [ -n "$sid" ] && [ -f "$sessions_dir/$sid" ] || return 1
+    user=$(sed -n '1p' "$sessions_dir/$sid")
+    exp=$(sed -n '2p' "$sessions_dir/$sid")
+    now=$(date +%s)
+    case "$exp" in ''|*[!0-9]*) rm -f "$sessions_dir/$sid"; return 1 ;; esac
+    if [ "$now" -ge "$exp" ]; then
+        rm -f "$sessions_dir/$sid"
+        return 1
+    fi
+    new_exp=$((now + SESSION_TTL))
+    printf '%s\n%s\n' "$user" "$new_exp" > "$sessions_dir/$sid"
+    printf '%s' "$user"
+}
+
+semver_gt() {
+    a=${1#v}; a=${a#V}
+    b=${2#v}; b=${b#V}
+    awk -v a="$a" -v b="$b" 'BEGIN {
+        split(a, pa, "."); split(b, pb, ".");
+        for (i = 1; i <= 3; i++) {
+            va = pa[i] + 0; vb = pb[i] + 0;
+            if (va > vb) exit 0;
+            if (va < vb) exit 1;
+        }
+        exit 1;
+    }'
+}
+
+check_github_updates() {
+    ua="KVN-Link/$ver"
+    rel_json=$(curl -fsSL -H "User-Agent: $ua" -H 'Accept: application/vnd.github+json' \
+        --connect-timeout 5 --max-time 15 "https://api.github.com/repos/$repo/releases/latest" 2>/dev/null)
+    latest=""
+    rel_url="https://github.com/$repo/releases"
+    rel_notes=""
+    if [ -n "$rel_json" ]; then
+        latest=$(printf '%s' "$rel_json" | jq -r '.tag_name // ""' | sed 's/^[vV]//')
+        rel_url=$(printf '%s' "$rel_json" | jq -r '.html_url // ""')
+        rel_notes=$(printf '%s' "$rel_json" | jq -r '.body // ""' | head -c 600)
+    else
+        tags_json=$(curl -fsSL -H "User-Agent: $ua" -H 'Accept: application/vnd.github+json' \
+            --connect-timeout 5 --max-time 15 "https://api.github.com/repos/$repo/tags?per_page=1" 2>/dev/null) || return 1
+        latest=$(printf '%s' "$tags_json" | jq -r '.[0].name // ""' | sed 's/^[vV]//')
+    fi
+    [ -n "$latest" ] || latest=$ver
+
+    has_update=false
+    semver_gt "$latest" "$ver" && has_update=true
+
+    core_cur=""
+    core_arch=""
+    if [ -x "$kvn_cli" ]; then
+        core_out=$("$kvn_cli" check 2>/dev/null)
+        core_cur=$(printf '%s\n' "$core_out" | sed -n '1p')
+        core_arch=$(printf '%s\n' "$core_out" | sed -n '2p')
+    fi
+
+    now_iso=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date +%s)
+    write_settings_patch "$(jq -nc --arg t "$now_iso" --arg v "$latest" '{lastCheckedAt:$t, latestKnownVersion:$v}')" >/dev/null 2>&1
+
+    jq -nc \
+        --arg repo "$repo" \
+        --arg cur "$ver" \
+        --arg lat "$latest" \
+        --argjson upd "$has_update" \
+        --arg url "$rel_url" \
+        --arg notes "$rel_notes" \
+        --arg cc "$core_cur" \
+        --arg ca "$core_arch" \
+        '{
+            repo: $repo,
+            currentVersion: $cur,
+            latestVersion: $lat,
+            hasUpdate: $upd,
+            releaseUrl: $url,
+            releaseNotes: $notes,
+            core: (if $cc == "" then null else {current: $cc, archive: $ca} end)
+        }'
+}
+
+maybe_auto_update() {
+    auto=$(printf '%s' "$1" | jq -r '.autoUpdate')
+    [ "$auto" = true ] || return 0
+    stamp_file=$run_dir/last_auto_check
+    now=$(date +%s)
+    if [ -f "$stamp_file" ]; then
+        prev=$(cat "$stamp_file" 2>/dev/null)
+        case "$prev" in ''|*[!0-9]*) prev=0 ;; esac
+        [ $((now - prev)) -lt 86400 ] && return 0
+    fi
+    printf '%s\n' "$now" > "$stamp_file"
+    (
+        info=$(check_github_updates) || exit 0
+        upd=$(printf '%s' "$info" | jq -r '.hasUpdate')
+        lat=$(printf '%s' "$info" | jq -r '.latestVersion')
+        if [ "$upd" = true ] && [ -n "$lat" ] && [ -x "$kvn_cli" ]; then
+            "$kvn_cli" self-update "v$lat" >/dev/null 2>&1
+        fi
+    ) >/dev/null 2>&1 &
+}
+
+route=${REQUEST_URI%%\?*}
+case "$route" in
+    /api.sh*)
+        r_param=$(printf '%s' "$QUERY_STRING" | tr '&' '\n' | sed -n 's/^__r=//p' | head -n 1)
+        route="/$r_param"
+        ;;
+    *)
+        route=${route#/api}
+        ;;
+esac
+[ -n "$route" ] || route=/
+
+ver=0.2.0
+[ -r "$version_file" ] && ver=$(head -n 1 "$version_file")
+lan=$(detect_lan_ip)
+[ -n "$lan" ] || lan=192.168.1.1
+settings_json=$(read_settings)
+pending=$(printf '%s' "$settings_json" | jq -r '.pendingApply')
+
+case "$REQUEST_METHOD:$route" in
+    GET:/session)
+        if user=$(current_user); then
+            maybe_auto_update "$settings_json"
+            json_reply '200 OK' "$(jq -nc --arg u "$user" --arg l "$lan" --arg v "$ver" --argjson p "$pending" '{authenticated:true, user:$u, mode:"keenetic", lanIp:$l, version:$v, pendingApply:$p}')"
+        else
+            json_reply '200 OK' "$(jq -nc --arg l "$lan" --arg v "$ver" '{authenticated:false, user:"", mode:"keenetic", lanIp:$l, version:$v, pendingApply:false}')"
+        fi
+        ;;
+    POST:/login)
+        body=$(read_body)
+        login=$(printf '%s' "$body" | jq -r '.login // ""' 2>/dev/null)
+        password=$(printf '%s' "$body" | jq -r '.password // ""' 2>/dev/null)
+        [ -n "$login" ] && [ -n "$password" ] || json_reply '400 Bad Request' '{"error":"Введите логин и пароль"}'
+        auth_keenetic "$login" "$password"
+        rc=$?
+        [ "$rc" -eq 2 ] && json_reply '502 Bad Gateway' '{"error":"Нет связи с роутером Keenetic"}'
+        [ "$rc" -ne 0 ] && json_reply '401 Unauthorized' '{"error":"Неверный логин или пароль"}'
+        sid=$(dd if=/dev/urandom bs=16 count=1 2>/dev/null | od -tx1 -An | tr -d ' \n')
+        [ "${#sid}" -eq 32 ] || json_reply '500 Internal Server Error' '{"error":"Не удалось создать сессию"}'
+        exp=$(($(date +%s) + SESSION_TTL))
+        printf '%s\n%s\n' "$login" "$exp" > "$sessions_dir/$sid"
+        chmod 600 "$sessions_dir/$sid"
+        json_reply '200 OK' "$(jq -nc --arg u "$login" --arg l "$lan" --arg v "$ver" --argjson p "$pending" '{authenticated:true, user:$u, mode:"keenetic", lanIp:$l, version:$v, pendingApply:$p}')" \
+            "kvn_link_sid=$sid; Path=/; HttpOnly; SameSite=Lax"
+        ;;
+    POST:/logout)
+        sid=$(cookie_sid)
+        [ -z "$sid" ] || rm -f "$sessions_dir/$sid"
+        json_reply '200 OK' '{"ok":true}' "kvn_link_sid=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"
+        ;;
+esac
+
+user=$(current_user) || json_reply '401 Unauthorized' '{"error":"Требуется авторизация"}'
+
+case "$REQUEST_METHOD:$route" in
+    GET:/project)
+        if [ -r "$project_file" ]; then
+            payload=$(jq -c --argjson p "$pending" '{project: ., pendingApply: $p}' "$project_file" 2>/dev/null) || payload='{"project":null,"pendingApply":false}'
+            json_reply '200 OK' "$payload"
+        else
+            json_reply '200 OK' "$(jq -nc --argjson p "$pending" '{project:null, pendingApply:$p}')"
+        fi
+        ;;
+    PUT:/project)
+        body=$(read_body)
+        printf '%s' "$body" | jq -e 'type == "object" and (.connections | type == "array") and (.proxies | type == "array")' >/dev/null 2>&1 ||
+            json_reply '400 Bad Request' '{"error":"Неверный формат проекта"}'
+        tmp=$(mktemp "$data_dir/.project.XXXXXX") || json_reply '500 Internal Server Error' '{"error":"Ошибка сохранения"}'
+        printf '%s\n' "$body" > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$project_file" || {
+            rm -f "$tmp"
+            json_reply '500 Internal Server Error' '{"error":"Не удалось записать проект"}'
+        }
+        write_settings_patch '{"pendingApply":true}' >/dev/null 2>&1
+        json_reply '200 OK' '{"ok":true,"pendingApply":true}'
+        ;;
+    POST:/apply)
+        [ -x "$kvn_cli" ] || json_reply '500 Internal Server Error' '{"error":"Утилита /opt/bin/kvn-link не найдена"}'
+        body=$(read_body)
+        stage=$(mktemp -d "$run_dir/apply.XXXXXX") || json_reply '500 Internal Server Error' '{"error":"Ошибка подготовки файлов"}'
+        if ! printf '%s' "$body" | jq -e '.config != null and (.tunScript | type == "string") and (.singBoxScript | type == "string")' >/dev/null 2>&1; then
+            rm -rf "$stage"
+            json_reply '400 Bad Request' '{"error":"Некорректный комплект конфигурации"}'
+        fi
+        printf '%s' "$body" | jq '.config' > "$stage/config.json" &&
+        printf '%s' "$body" | jq -r '.tunScript' > "$stage/S40tuns" &&
+        printf '%s' "$body" | jq -r '.singBoxScript' > "$stage/S99sing-box" || {
+            rm -rf "$stage"
+            json_reply '500 Internal Server Error' '{"error":"Не удалось распаковать комплект"}'
+        }
+        out=$("$kvn_cli" apply-dir "$stage" 2>&1)
+        rc=$?
+        rm -rf "$stage"
+        if [ "$rc" -eq 0 ]; then
+            write_settings_patch '{"pendingApply":false}' >/dev/null 2>&1
+            json_reply '200 OK' '{"ok":true,"pendingApply":false}'
+        else
+            err=$(printf '%s\n' "$out" | tail -n 1)
+            [ -n "$err" ] || err='Ошибка применения конфигурации'
+            json_reply '400 Bad Request' "$(jq -nc --arg e "$err" '{error:$e}')"
+        fi
+        ;;
+    GET:/settings)
+        json_reply '200 OK' "$settings_json"
+        ;;
+    PUT:/settings)
+        body=$(read_body)
+        auto=$(printf '%s' "$body" | jq -r 'if .autoUpdate == true then "true" else "false" end' 2>/dev/null) ||
+            json_reply '400 Bad Request' '{"error":"Некорректные настройки"}'
+        write_settings_patch "$(jq -nc --argjson a "$auto" '{autoUpdate:$a}')" ||
+            json_reply '500 Internal Server Error' '{"error":"Не удалось сохранить настройки"}'
+        json_reply '200 OK' "$(read_settings)"
+        ;;
+    GET:/updates/check)
+        info=$(check_github_updates) || json_reply '502 Bad Gateway' '{"error":"Не удалось проверить обновления на GitHub"}'
+        json_reply '200 OK' "$info"
+        ;;
+    POST:/updates/apply)
+        [ -x "$kvn_cli" ] || json_reply '500 Internal Server Error' '{"error":"Утилита /opt/bin/kvn-link не найдена"}'
+        body=$(read_body)
+        req_ver=$(printf '%s' "$body" | jq -r '.version // ""' 2>/dev/null)
+        ref=main
+        [ -n "$req_ver" ] && ref="v${req_ver#v}"
+        out=$("$kvn_cli" self-update "$ref" 2>&1)
+        rc=$?
+        if [ "$rc" -eq 0 ]; then
+            json_reply '200 OK' '{"ok":true}'
+        else
+            err=$(printf '%s\n' "$out" | tail -n 1)
+            [ -n "$err" ] || err='Ошибка обновления панели'
+            json_reply '500 Internal Server Error' "$(jq -nc --arg e "$err" '{error:$e}')"
+        fi
+        ;;
+    POST:/updates/core)
+        [ -x "$kvn_cli" ] || json_reply '500 Internal Server Error' '{"error":"Утилита /opt/bin/kvn-link не найдена"}'
+        out=$("$kvn_cli" update 2>&1)
+        rc=$?
+        if [ "$rc" -eq 0 ]; then
+            json_reply '200 OK' "$(jq -nc --arg o "$out" '{ok:true, output:$o}')"
+        else
+            err=$(printf '%s\n' "$out" | tail -n 1)
+            [ -n "$err" ] || err='Ошибка обновления ядра'
+            json_reply '500 Internal Server Error' "$(jq -nc --arg e "$err" '{error:$e}')"
+        fi
+        ;;
+    *)
+        json_reply '404 Not Found' '{"error":"Не найдено"}'
+        ;;
+esac
