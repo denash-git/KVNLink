@@ -295,6 +295,7 @@
             <div class="field"><label>Пароль <span class="opt">· необязательно</span></label><input name="password" type="password" autocomplete="new-password" placeholder="—"></div>
           </div>
           <label class="check-label"><input name="tcpOnly" type="checkbox"> Только TCP</label>
+          <div class="field" id="conn-socks-detour" hidden><label>Через VPN <span class="opt">· необязательно</span></label><select name="detourId"></select></div>
           <div class="field" id="conn-naive-extra" hidden><label>Имя сервера для TLS <span class="opt">· необязательно</span></label><input name="tlsServerName" autocomplete="off" placeholder="По умолчанию как сервер"></div>
         </div>
         <div class="field"><label>Интерфейс OpkgTun <span class="opt">· назначается сам</span></label><input name="tunIndex" type="number" min="0" max="99999999"></div>

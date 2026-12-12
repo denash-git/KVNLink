@@ -17,7 +17,7 @@ const ICONS = {
 
 const connectionDialog = $('#connection-dialog');
 const connectionForm = $('#connection-form');
-const connectionFields = ['type', 'vlessLink', 'awgConfig', 'server', 'serverPort', 'username', 'password', 'tcpOnly', 'tlsServerName', 'tunIndex', 'tunAddress', 'tunMtu', 'tunPriority'];
+const connectionFields = ['type', 'vlessLink', 'awgConfig', 'server', 'serverPort', 'username', 'password', 'tcpOnly', 'detourId', 'tlsServerName', 'tunIndex', 'tunAddress', 'tunMtu', 'tunPriority'];
 const proxyDialog = $('#proxy-dialog');
 const proxyForm = $('#proxy-form');
 const proxyFields = ['connectionId', 'port', 'username', 'password'];
@@ -260,7 +260,8 @@ function vpnRow(connection) {
   );
 
   const addr = makeElement('span', 'row-addr', connInfo(connection));
-  const tun = makeElement('span', 'row-tun', hasTun(connection) ? interfaceName(connection.tunIndex) : '');
+  const detourTarget = connection.detourId && project.connections.find(c => c.id === connection.detourId);
+  const tun = makeElement('span', 'row-tun', hasTun(connection) ? interfaceName(connection.tunIndex) : (detourTarget ? `→ ${detourTarget.name}` : ''));
 
   const meta = makeElement('div', 'row-meta');
   const proxies = makeElement('div', 'row-proxies');
@@ -314,6 +315,7 @@ function renderConnType() {
   $('#conn-awg').hidden = type !== 'amneziawg';
   $('#conn-manual').hidden = type === 'vless' || type === 'amneziawg';
   $('#conn-naive-extra').hidden = type !== 'naive';
+  $('#conn-socks-detour').hidden = type !== 'socks';
   connectionForm.elements.tcpOnly.closest('.check-label').hidden = type !== 'socks';
   connectionForm.elements.tunIndex.closest('.field').hidden = isSocks;
   connectionForm.querySelector('.advanced').hidden = isSocks;
@@ -321,8 +323,15 @@ function renderConnType() {
 
 function openConnection(connection) {
   editingConnection = connection?.id;
-  const values = connection ? { ...connection, tunPriority: connection.tunPriority === 'auto' ? 'Авто' : connection.tunPriority } : {
-    type: 'vless', vlessLink: '', awgConfig: '', server: '', serverPort: 443, username: '', password: '', tcpOnly: false, tlsServerName: '',
+  const detourSelect = connectionForm.elements.detourId;
+  detourSelect.replaceChildren(new Option('Напрямую (без VPN)', ''));
+  for (const item of project.connections) {
+    if (item.id === editingConnection) continue;
+    const status = isConnectionEnabled(item) ? '' : ' (отключён)';
+    detourSelect.add(new Option(`${item.name} · ${typeLabel[item.type] ?? item.type}${status}`, item.id));
+  }
+  const values = connection ? { detourId: '', ...connection, tunPriority: connection.tunPriority === 'auto' ? 'Авто' : connection.tunPriority } : {
+    type: 'vless', vlessLink: '', awgConfig: '', server: '', serverPort: 443, username: '', password: '', tcpOnly: false, detourId: '', tlsServerName: '',
     ...autoTun(),
   };
   for (const name of connectionFields) {
@@ -389,6 +398,8 @@ connectionForm.addEventListener('submit', event => {
     connection.tunIndex = 0;
     connection.tunAddress = '';
     connection.tunMtu = 0;
+  } else {
+    connection.detourId = '';
   }
   const error = validateConnection(connection, project.connections.filter(c => c.id !== connection.id));
   if (error) return reportError(connectionForm, error);
@@ -519,6 +530,7 @@ wirePencil($('#proxy-title-row'), $('#proxy-title'), $('#proxy-name-input'));
 
 function deleteConnectionById(id) {
   project.connections = project.connections.filter(c => c.id !== id);
+  for (const c of project.connections) if (c.detourId === id) c.detourId = '';
   project.proxies = project.proxies.filter(p => p.connectionId !== id);
   saveProject();
   toast('Подключение удалено');

@@ -161,6 +161,19 @@ export function validateConnection(connection, others) {
   if (['socks', 'naive'].includes(connection.type) && (connection.username || connection.password)) {
     return validateAuth(connection, connection.type === 'socks');
   }
+  if (connection.detourId) {
+    if (connection.detourId === connection.id || !others.some(other => other.id === connection.detourId)) {
+      return issue('detourId', 'Выберите другое подключение для маршрутизации.');
+    }
+    const byId = new Map([...others, connection].map(item => [item.id, item]));
+    const seen = new Set([connection.id]);
+    let cur = byId.get(connection.detourId);
+    while (cur) {
+      if (seen.has(cur.id)) return issue('detourId', 'Обнаружена циклическая цепочка подключений.');
+      seen.add(cur.id);
+      cur = cur.detourId ? byId.get(cur.detourId) : null;
+    }
+  }
 
   if (hasTun(connection)) {
     if (!integerIn(connection.tunIndex, 0, 99999999)) return issue('tunIndex', 'Укажите целый номер интерфейса от 0 до 99999999.');
@@ -327,6 +340,7 @@ export function importRouterConfig(config, s40tunsText = '') {
 
   const connections = [];
   const tagToConnId = new Map();
+  const rawDetours = new Map();
   const candidates = [
     ...(Array.isArray(config.outbounds) ? config.outbounds.map(o => ({ item: o, endpoint: false })) : []),
     ...(Array.isArray(config.endpoints) ? config.endpoints.map(o => ({ item: o, endpoint: true })) : []),
@@ -376,10 +390,17 @@ export function importRouterConfig(config, s40tunsText = '') {
         id, name, type: 'socks', enabled: true,
         server: item.server ?? '', serverPort: item.server_port ?? 1080,
         username: item.username ?? '', password: item.password ?? '',
-        tcpOnly: item.network === 'tcp', tlsServerName: '',
+        tcpOnly: item.network === 'tcp', tlsServerName: '', detourId: '',
         tunIndex: 0, tunAddress: '', tunMtu: 0, tunPriority: 'auto',
       });
       tagToConnId.set(item.tag, id);
+      if (item.detour) rawDetours.set(id, item.detour);
+    }
+  }
+  for (const conn of connections) {
+    const rawTag = rawDetours.get(conn.id);
+    if (rawTag && tagToConnId.has(rawTag) && tagToConnId.get(rawTag) !== conn.id) {
+      conn.detourId = tagToConnId.get(rawTag);
     }
   }
 
@@ -426,11 +447,19 @@ export function buildConfig(connections, proxies, target) {
     const { server, port, options, endpoint } = outbound;
     const { host, domain } = server === undefined ? {} : parseServer(server);
     usesDns ||= Boolean(domain);
+    let detourTag;
+    if (connection.detourId) {
+      const targetConn = byID.get(connection.detourId);
+      if (!targetConn) throw new Error(`Подключение для цепочки «${connection.name}» отсутствует.`);
+      if (!isConnectionEnabled(targetConn)) throw new Error(`Подключение «${targetConn.name}», выбранное для «${connection.name}», отключено.`);
+      detourTag = include(targetConn);
+    }
     (endpoint ? endpoints : outbounds).push({
       ...options,
       tag,
       ...(!endpoint && host !== undefined && { server: host }),
       ...(!endpoint && port !== undefined && { server_port: port }),
+      ...(detourTag && !options.detour && { detour: detourTag }),
       ...(domain && !options.domain_resolver && { domain_resolver: 'system-dns' }),
     });
     for (const key of protocolReferences(outbound)) {
