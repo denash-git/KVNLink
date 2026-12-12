@@ -20,6 +20,7 @@ const assets = new Map([
   ['/keenetic.js', ['keenetic.js', 'text/javascript; charset=utf-8']],
   ['/theme.js', ['theme.js', 'text/javascript; charset=utf-8']],
   ['/style.css', ['style.css', 'text/css; charset=utf-8']],
+  ['/favicon.svg', ['favicon.svg', 'image/svg+xml; charset=utf-8']],
 ]);
 
 const port = Number(process.env.KVN_LINK_PORT ?? process.env.KVN_ROUTE_PORT ?? (isRouter ? 2026 : 4173));

@@ -237,6 +237,30 @@ prepare_router_config() {
 
     ip -o -4 addr show > "$work/addrs" || die 'Cannot read IPv4 addresses. Install ip-full in Entware.'
 
+    : > "$work/managed"
+    if [ -f "$config" ] && [ -f "$tuns" ] && grep -Eq 'KVN_INTERFACES|/opt/etc/sing-box/config\.json' "$tuns"; then
+        jq -r '.inbounds[]? | select(.type == "tun") | .interface_name' "$config" > "$work/managed" || die 'Cannot read installed OpkgTun configuration.'
+    fi
+    [ -r "$state/managed.interfaces" ] && cat "$state/managed.interfaces" >> "$work/managed"
+    grep -E '^opkgtun[0-9]+$' "$work/managed" | sort -u > "$work/managed.uniq" && mv "$work/managed.uniq" "$work/managed"
+
+    jq -r '.inbounds[]? | select(.type == "tun") | .interface_name' "$candidate_config" | sort -u > "$work/requested-names"
+    : > "$work/keep-interfaces"
+    cp "$work/requested-names" "$work/keep-interfaces" 2>/dev/null || :
+    project_file=${KVN_LINK_PROJECT_FILE:-/opt/etc/kvn-link/project.json}
+    if [ -r "$project_file" ]; then
+        jq -r '.connections[]? | select(.type != "socks" and .tunIndex != null) | "opkgtun\(.tunIndex)"' "$project_file" >> "$work/keep-interfaces" 2>/dev/null || :
+    fi
+    sort -u "$work/keep-interfaces" > "$work/keep.uniq" && mv "$work/keep.uniq" "$work/keep-interfaces"
+
+    : > "$work/removed-interfaces"
+    while IFS= read -r name; do
+        [ -n "$name" ] || continue
+        if ! grep -Fqx "$name" "$work/keep-interfaces"; then
+            printf 'OpkgTun%s\n' "${name#opkgtun}" >> "$work/removed-interfaces"
+        fi
+    done < "$work/managed"
+
     if [ -s "$work/requested" ]; then
         awk -F '\t' '$1 !~ /^opkgtun[0-9]+$/ || $2 !~ /^[0-9.]+\/[0-9]+$/ {exit 1}' "$work/requested" ||
             die 'The bundle contains an unsupported OpkgTun interface or address.'
@@ -246,14 +270,9 @@ prepare_router_config() {
         ip -o link show > "$work/links" && ip -o -4 route show table main > "$work/routes" ||
             die 'Cannot read the live interfaces and routes. Install ip-full in Entware.'
 
-        : > "$work/managed"
-        if [ -f "$config" ] && [ -f "$tuns" ] && grep -Eq 'KVN_INTERFACES|/opt/etc/sing-box/config\.json' "$tuns"; then
-            jq -r '.inbounds[]? | select(.type == "tun") | .interface_name' "$config" > "$work/managed" || die 'Cannot read installed OpkgTun configuration.'
-        fi
         awk -F ': ' '{ name=$2; sub(/@.*/, "", name); print name }' "$work/links" > "$work/link-names"
         cat "$work/ndm-names" "$work/link-names" > "$work/taken"
         : > "$work/new-interfaces"
-        cut -f 1 "$work/requested" | sort -u > "$work/requested-names"
         while IFS= read -r name; do
             if grep -Fqx "$name" "$work/taken"; then
                 grep -Fqx "$name" "$work/managed" || die "Interface $name is already used by another configuration. Choose a free number."
@@ -326,6 +345,17 @@ apply_staged() {
         "$service" stop || true
         die 'The primary IPv4 default route changed. Restoring the previous configuration.'
     fi
+    if [ -s "$work/removed-interfaces" ]; then
+        while IFS= read -r ndm_name; do
+            [ -n "$ndm_name" ] || continue
+            /bin/ndmc -c "no interface $ndm_name" >/dev/null 2>&1 || true
+        done < "$work/removed-interfaces"
+    fi
+    if [ -s "$work/new-interfaces" ] || [ -s "$work/removed-interfaces" ] || [ -s "$work/requested" ]; then
+        /bin/ndmc -c "system configuration save" >/dev/null 2>&1 || true
+    fi
+    mkdir -p "$state" 2>/dev/null
+    cp "$work/keep-interfaces" "$state/managed.interfaces" 2>/dev/null || true
     recover=
     echo 'Configuration applied.'
 }
