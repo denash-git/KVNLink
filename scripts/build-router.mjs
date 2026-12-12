@@ -41,6 +41,13 @@ for (const file of await readdir(path.join(root, 'public'))) {
   if (file === 'index.html') {
     const html = await readFile(src, 'utf8');
     await writeFile(dst, toLf(html.replaceAll('{{VERSION}}', version)), 'utf8');
+  } else if (['app.js', 'config.js', 'keenetic.js'].includes(file)) {
+    const js = await readFile(src, 'utf8');
+    const stamped = js
+      .replaceAll("'./config.js'", `'./config.js?v=${version}'`)
+      .replaceAll("'./keenetic.js'", `'./keenetic.js?v=${version}'`)
+      .replaceAll("'./protocols.js'", `'./protocols.js?v=${version}'`);
+    await writeFile(dst, toLf(stamped), 'utf8');
   } else {
     await cp(src, dst);
   }

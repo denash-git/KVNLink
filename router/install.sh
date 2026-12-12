@@ -72,6 +72,10 @@ chmod 700 /opt/etc/kvn-link /opt/var/run/kvn-link /opt/var/run/kvn-link/sessions
 
 cp -f "$src/public/"* /opt/share/www/kvn-link/
 sed "s/{{VERSION}}/$ver/g" "$src/public/index.html" > /opt/share/www/kvn-link/index.html
+for js in app.js config.js keenetic.js; do
+    sed "s#'./config\.js'#'./config.js?v=$ver'#g; s#'./keenetic\.js'#'./keenetic.js?v=$ver'#g; s#'./protocols\.js'#'./protocols.js?v=$ver'#g" \
+        "$src/public/$js" > "/opt/share/www/kvn-link/$js"
+done
 printf '%s\n' "$ver" > /opt/share/www/kvn-link/version
 chmod 644 /opt/share/www/kvn-link/*
 

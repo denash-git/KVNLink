@@ -199,6 +199,10 @@ self_update() {
     mkdir -p "$web_dir" || die 'Cannot prepare web directory.'
     cp -f "$src/public/"* "$web_dir/" &&
     sed "s/{{VERSION}}/$ver/g" "$src/public/index.html" > "$web_dir/index.html" &&
+    for js in app.js config.js keenetic.js; do
+        sed "s#'./config\.js'#'./config.js?v=$ver'#g; s#'./keenetic\.js'#'./keenetic.js?v=$ver'#g; s#'./protocols\.js'#'./protocols.js?v=$ver'#g" \
+            "$src/public/$js" > "$web_dir/$js" || exit 1
+    done &&
     printf '%s\n' "$ver" > "$web_dir/version" &&
     chmod 644 "$web_dir/"* &&
     install_file "$src/router/api.sh" "$web_dir/api.sh" 755 &&
