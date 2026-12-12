@@ -184,52 +184,42 @@
         <div class="content">
           <section class="group">
             <div class="group-head"><h2>Обновление</h2><span class="group-hint">v{{VERSION}}</span></div>
-            <div class="settings-card">
-              <div class="settings-row">
-                <div class="settings-info">
-                  <strong>KVN Link</strong>
-                  <span class="settings-meta">Текущая версия: <code id="app-version">v{{VERSION}}</code> · <a class="accent" href="https://github.com/denash-git/KVNLink" target="_blank" rel="noopener noreferrer">GitHub</a></span>
-                </div>
-                <button type="button" class="code-btn accent" id="check-updates-btn">Проверить обновления</button>
-              </div>
-              <div class="settings-row">
-                <div class="settings-info">
-                  <strong>Автообновление</strong>
-                  <span class="settings-meta">Проверка нового релиза раз в сутки и автоматическая установка на роутере</span>
-                </div>
-                <label class="toggle">
-                  <input type="checkbox" id="auto-update-toggle" role="switch" aria-label="Автообновление">
-                  <i></i>
-                </label>
-              </div>
-              <div class="update-box" id="update-result" hidden>
+            <div class="settings-stack">
+              <div class="settings-card">
                 <div class="settings-row">
                   <div class="settings-info">
-                    <strong id="update-status-title"></strong>
-                    <span class="settings-meta" id="update-status-meta"></span>
+                    <strong>Автообновление</strong>
+                    <span class="settings-meta">Проверка нового релиза раз в сутки и автоматическая установка на роутере</span>
                   </div>
-                  <button type="button" class="code-btn apply" id="install-update-btn" hidden>Обновить сейчас</button>
+                  <label class="toggle">
+                    <input type="checkbox" id="auto-update-toggle" role="switch" aria-label="Автообновление">
+                    <i></i>
+                  </label>
+                </div>
+              </div>
+
+              <div class="settings-card" id="core-update-box" hidden>
+                <div class="settings-row">
+                  <div class="settings-info">
+                    <strong>Ядро sing-box-lx</strong>
+                    <span class="settings-meta" id="core-version-meta">Проверка версии ядра на роутере</span>
+                  </div>
+                  <div class="settings-actions">
+                    <button type="button" class="code-btn" id="rollback-core-btn" hidden>Откатить</button>
+                    <button type="button" class="code-btn accent" id="core-action-btn">Проверить</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="settings-card">
+                <div class="settings-row">
+                  <div class="settings-info">
+                    <strong>KVN Link</strong>
+                    <span class="settings-meta" id="app-update-meta">Текущая версия: <code id="app-version">v{{VERSION}}</code> · <a class="accent" href="https://github.com/denash-git/KVNLink" target="_blank" rel="noopener noreferrer">GitHub</a></span>
+                  </div>
+                  <button type="button" class="code-btn accent" id="app-action-btn">Проверить</button>
                 </div>
                 <pre class="update-notes" id="update-notes" hidden></pre>
-              </div>
-              <div class="settings-row" id="core-update-box" hidden>
-                <div class="settings-info">
-                  <strong>Ядро sing-box-lx</strong>
-                  <span class="settings-meta" id="core-version-meta">Проверка версии ядра на роутере</span>
-                </div>
-                <div class="settings-actions">
-                  <button type="button" class="code-btn accent" id="check-core-btn">Проверить</button>
-                  <button type="button" class="code-btn" id="rollback-core-btn" hidden>Откатить</button>
-                </div>
-              </div>
-              <div class="update-box" id="core-update-result" hidden>
-                <div class="settings-row">
-                  <div class="settings-info">
-                    <strong id="core-status-title"></strong>
-                    <span class="settings-meta" id="core-status-meta"></span>
-                  </div>
-                  <button type="button" class="code-btn apply" id="update-core-btn">Обновить сейчас</button>
-                </div>
               </div>
             </div>
           </section>
