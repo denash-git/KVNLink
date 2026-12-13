@@ -32,6 +32,8 @@ let editingConnection;
 let editingProxy;
 let systemTuns = [];
 let systemSubnets = [];
+let systemPorts = [];
+let pushChain = Promise.resolve();
 let lastAutoTunAddress = '';
 let fileContents = '';
 let exportConfig = null;
@@ -89,18 +91,28 @@ function toast(message) {
   toastTimer = setTimeout(() => { element.hidden = true; }, 3200);
 }
 
-async function pushProject(clean = false) {
+function pushProject(clean = false) {
   const url = clean ? '/api/project?clean=1' : '/api/project';
-  const res = await api(url, { method: 'PUT', body: JSON.stringify(project) });
-  if (res.status === 401) {
-    showLogin('Сессия истекла');
-    return;
-  }
-  if (!res.ok) {
-    toast(res.data?.error ?? 'Не удалось сохранить на сервере');
-    return;
-  }
-  setPendingApply(Boolean(res.data?.pendingApply));
+  const body = JSON.stringify(project);
+  const run = pushChain.then(async () => {
+    const res = await api(url, { method: 'PUT', body });
+    if (res.status === 401) {
+      showLogin('Сессия истекла');
+      return false;
+    }
+    if (!res.ok) {
+      toast(res.data?.error ?? 'Не удалось сохранить на сервере');
+      return false;
+    }
+    setPendingApply(Boolean(res.data?.pendingApply));
+    return true;
+  });
+  pushChain = run.catch(() => false);
+  return pushChain;
+}
+
+function flushProjectPush() {
+  return pushChain;
 }
 
 function saveProject() {
@@ -158,7 +170,7 @@ function autoTun(excludeId) {
 
 function autoPort(excludeId) {
   const others = project.proxies.filter(p => p.id !== excludeId).map(p => p.port);
-  return pickAvailable([0, ...others], 1080, 65535);
+  return pickAvailable([0, 22, 53, 80, 90, 139, 443, 445, 2026, 8088, ...systemPorts, ...others], 1080, 65535);
 }
 
 async function copyText(text) {
@@ -187,8 +199,9 @@ async function copyText(text) {
 
 // --- Диалог подтверждения ---
 
-function confirmAction(message, okLabel, onConfirm, okClass = 'danger') {
+function confirmAction(message, okLabel, onConfirm, okClass = 'danger', alertOnly = false) {
   $('#confirm-message').textContent = message;
+  $('#confirm-cancel').hidden = alertOnly;
   const okBtn = $('#confirm-ok');
   okBtn.textContent = okLabel;
   okBtn.className = `btn ${okClass}`;
@@ -218,7 +231,8 @@ function iconButton(icon, title, handler, extraClass) {
 
 function proxyCard(proxy) {
   const connection = project.connections.find(c => c.id === proxy.connectionId);
-  const card = makeElement('article', 'card');
+  const vpnDisabled = !connection || !isConnectionEnabled(connection);
+  const card = makeElement('article', vpnDisabled ? 'card card-inactive' : 'card');
 
   const top = makeElement('div', 'card-top');
   const title = makeElement('div', 'card-title');
@@ -239,7 +253,8 @@ function proxyCard(proxy) {
 
   const foot = makeElement('div', 'card-foot');
   foot.append(makeElement('span', 'chip', typeLabel[connection?.type] ?? ''));
-  foot.append(makeElement('span', 'meta', connection?.name ?? 'Не привязано'));
+  const connLabel = !connection ? 'Не привязано' : vpnDisabled ? `${connection.name} · VPN выключен` : connection.name;
+  foot.append(makeElement('span', vpnDisabled ? 'meta warn' : 'meta', connLabel));
   const actions = makeElement('div', 'card-actions');
   actions.append(
     iconButton(ICONS.edit, 'Редактировать', () => openProxy(proxy)),
@@ -531,7 +546,7 @@ proxyForm.addEventListener('submit', event => {
   proxy.auth = Boolean(proxy.username || proxy.password);
   if (!proxy.auth) proxy.username = proxy.password = '';
   proxy.enabled = previous?.enabled ?? true;
-  const error = validateProxy(proxy, project.proxies.filter(p => p.id !== proxy.id), project.connections);
+  const error = validateProxy(proxy, project.proxies.filter(p => p.id !== proxy.id), project.connections, systemPorts);
   if (error) return reportError(proxyForm, error);
   if (previous) Object.assign(previous, proxy);
   else {
@@ -692,7 +707,7 @@ function renderExport() {
   showCode(preview, isJson);
   $('#copy-file').disabled = !fileContents;
   $('#download-preview').disabled = !fileContents;
-  $('#apply-router').disabled = !config;
+  $('#apply-router').disabled = sessionMode !== 'keenetic' && !config;
 }
 
 for (const button of document.querySelectorAll('[data-file]')) {
@@ -736,24 +751,18 @@ async function applyToRouter(triggerBtn) {
     toast(error.message);
     return;
   }
-  if (!config) {
-    toast('Нет включённых подключений или прокси для применения');
-    return;
-  }
   triggerBtn.disabled = true;
+  await flushProjectPush();
+  const payload = config ? { config, project } : { empty: true, project };
   const res = await api('/api/apply', {
     method: 'POST',
-    body: JSON.stringify({
-      config,
-      tunScript: buildTunScript(project.connections),
-      singBoxScript,
-    }),
+    body: JSON.stringify(payload),
   });
   triggerBtn.disabled = false;
   if (res.status === 401) return showLogin('Сессия истекла');
   if (res.ok) {
     setPendingApply(false);
-    toast('Конфигурация применена на роутере');
+    toast(config ? 'Конфигурация применена на роутере' : 'Службы остановлены, конфигурация очищена');
   } else {
     toast(res.data?.error ?? 'Ошибка применения');
   }
@@ -964,36 +973,48 @@ function updateSessionInfo(info) {
   const remoteHost = host && host !== '127.0.0.1' && host !== 'localhost' ? host : '';
   lanIp = (info?.lanIp && info.lanIp !== '127.0.0.1') ? info.lanIp : (remoteHost || '192.168.1.1');
   applyBtn.hidden = sessionMode !== 'keenetic';
-  $('#local-auth-hint').hidden = sessionMode !== 'local';
   setPendingApply(Boolean(info?.pendingApply));
 }
 
 async function enterApp() {
   const res = await api('/api/project');
   if (res.status === 401) return showLogin();
+  if (!res.ok) throw new Error(res.data?.error ?? 'Не удалось загрузить проект с роутера');
   systemTuns = Array.isArray(res.data?.systemTuns) ? res.data.systemTuns : [];
   systemSubnets = Array.isArray(res.data?.systemSubnets) ? res.data.systemSubnets : [];
+  systemPorts = Array.isArray(res.data?.systemPorts) ? res.data.systemPorts : [];
   const remote = migrateProject(res.data?.project);
+  let importedWarnings = [];
   if (remote) {
     applyProject(remote);
   } else if (res.data?.existingRouter?.config) {
     const imported = importRouterConfig(res.data.existingRouter.config, res.data.existingRouter.s40tuns);
     if (imported) {
-      applyProject(imported);
+      importedWarnings = Array.isArray(imported.warnings) ? imported.warnings : [];
+      applyProject({ nextNumber: imported.nextNumber, connections: imported.connections, proxies: imported.proxies });
       try { localStorage.setItem(storageKey, JSON.stringify(project)); } catch { /* Игнорируем ошибку кэша. */ }
-      await pushProject(true);
-      toast('Подхвачены текущие настройки роутера');
+      await pushProject(importedWarnings.length === 0);
+      if (!importedWarnings.length) toast('Подхвачены текущие настройки роутера');
     }
   } else {
     const local = readProject();
     applyProject(local);
     if (local.connections.length || local.proxies.length) await pushProject();
   }
-  setPendingApply(Boolean(res.data?.pendingApply));
+  setPendingApply(Boolean(res.data?.pendingApply) || importedWarnings.length > 0);
   authView.hidden = true;
   appShell.hidden = false;
   render();
   setPage();
+  if (importedWarnings.length) {
+    confirmAction(
+      `Существующий config.json импортирован не полностью:\n• ${importedWarnings.join('\n• ')}\n\nПеред применением проверьте настройки — старый конфиг будет сохранён в резервную копию.`,
+      'Понятно',
+      () => {},
+      'blue-solid',
+      true,
+    );
+  }
 }
 
 loginForm.addEventListener('submit', async event => {
@@ -1011,7 +1032,7 @@ loginForm.addEventListener('submit', async event => {
   try {
     const res = await api('/api/login', { method: 'POST', body: JSON.stringify({ login, password }) });
     if (!res.ok) {
-      loginError.textContent = res.data?.error ?? (res.status === 0 ? 'Сервер не отвечает — перезапустите npm start' : 'Ошибка входа');
+      loginError.textContent = res.data?.error ?? (res.status === 0 ? 'Сервер не отвечает — проверьте lighttpd на роутере' : 'Ошибка входа');
       loginError.hidden = false;
       return;
     }
@@ -1048,12 +1069,7 @@ window.addEventListener('hashchange', setPage);
   const res = await api('/api/session');
   updateSessionInfo(res.data);
   if (!res.ok) {
-    applyProject(readProject());
-    authView.hidden = true;
-    appShell.hidden = false;
-    render();
-    setPage();
-    toast('Локальный режим без /api — перезапустите npm start');
+    showLogin(res.data?.error ?? 'Нет связи с API панели — проверьте lighttpd на роутере');
     return;
   }
   if (res.data?.authenticated) {

@@ -159,7 +159,8 @@ export function validateConnection(connection, others, systemTuns = [], systemSu
     return issue('options', 'Укажите уникальный тег исходящего подключения.');
   }
   if (['socks', 'naive'].includes(connection.type) && (connection.username || connection.password)) {
-    return validateAuth(connection, connection.type === 'socks');
+    const authError = validateAuth(connection, connection.type === 'socks');
+    if (authError) return authError;
   }
   if (connection.detourId) {
     if (connection.detourId === connection.id || !others.some(other => other.id === connection.detourId)) {
@@ -200,11 +201,14 @@ export function validateConnection(connection, others, systemTuns = [], systemSu
   return null;
 }
 
-export function validateProxy(proxy, others, connections) {
+const RESERVED_PROXY_PORTS = new Set([22, 53, 80, 90, 139, 443, 445, 2026, 8088]);
+
+export function validateProxy(proxy, others, connections, systemPorts = []) {
   const nameError = validateName(proxy.name);
   if (nameError) return nameError;
   if (!connections.some(connection => connection.id === proxy.connectionId)) return issue('connectionId', 'Выберите подключение.');
   if (!integerIn(proxy.port, 1, 65535)) return issue('port', 'Укажите порт от 1 до 65535.');
+  if (RESERVED_PROXY_PORTS.has(proxy.port) || systemPorts.includes(proxy.port)) return issue('port', 'Этот порт занят роутером или системной службой.');
   if (others.some(other => other.port === proxy.port)) return issue('port', 'Этот порт уже занят прокси.');
   if (proxy.auth) {
     const authError = validateAuth(proxy);
@@ -331,19 +335,38 @@ export function importRouterConfig(config, s40tunsText = '') {
   const inbounds = Array.isArray(config.inbounds) ? config.inbounds : [];
   const rules = Array.isArray(config.route?.rules) ? config.route.rules : [];
 
+  const warnings = [];
   const inboundToOutbound = new Map();
+  let customRuleWarned = false;
   for (const rule of rules) {
-    const out = rule?.outbound;
+    if (!rule || typeof rule !== 'object') continue;
+    const out = rule.outbound;
+    const extraKeys = Object.keys(rule).some(k => !['inbound', 'action', 'outbound'].includes(k)) || (rule.action && rule.action !== 'route');
+    if (extraKeys && !customRuleWarned) {
+      customRuleWarned = true;
+      warnings.push('Пользовательские правила маршрутизации и DNS не переносятся панелью.');
+    }
     if (!out) continue;
     const list = Array.isArray(rule.inbound) ? rule.inbound : rule.inbound ? [rule.inbound] : [];
     for (const tag of list) inboundToOutbound.set(tag, out);
   }
 
   const tunByOutbound = new Map();
+  const mappedTunTags = new Set();
   for (const inb of inbounds) {
-    if (inb?.type !== 'tun') continue;
-    const outTag = inboundToOutbound.get(inb.tag);
-    if (outTag && !tunByOutbound.has(outTag)) tunByOutbound.set(outTag, inb);
+    if (inb?.type === 'tun') {
+      const outTag = inboundToOutbound.get(inb.tag);
+      if (outTag && !tunByOutbound.has(outTag)) {
+        tunByOutbound.set(outTag, inb);
+        mappedTunTags.add(inb.tag);
+      } else if (outTag) {
+        warnings.push(`Пропущен дополнительный TUN-интерфейс «${inb.interface_name || inb.tag}».`);
+      } else {
+        warnings.push(`TUN-интерфейс «${inb.interface_name || inb.tag}» не привязан к исходящему подключению.`);
+      }
+    } else if (inb?.type && inb.type !== 'socks') {
+      warnings.push(`Пропущен входящий интерфейс «${inb.tag || inb.type}» (${inb.type}).`);
+    }
   }
 
   const connections = [];
@@ -378,6 +401,9 @@ export function importRouterConfig(config, s40tunsText = '') {
       });
       tagToConnId.set(item.tag, id);
     } else if (item.type === 'vless') {
+      if (item.tls?.reality?.enabled) {
+        warnings.push(`Подключение «${name}»: режим Reality не поддерживается и перенесён без Reality.`);
+      }
       connections.push({
         id, name, type: 'vless', enabled: true,
         vlessLink: outboundToVlessLink(item, name),
@@ -404,6 +430,8 @@ export function importRouterConfig(config, s40tunsText = '') {
       });
       tagToConnId.set(item.tag, id);
       if (item.detour) rawDetours.set(id, item.detour);
+    } else {
+      warnings.push(`Пропущено неподдерживаемое подключение «${name}» (${item.type}).`);
     }
   }
   for (const conn of connections) {
@@ -418,7 +446,10 @@ export function importRouterConfig(config, s40tunsText = '') {
     if (inb?.type !== 'socks') continue;
     const outTag = inboundToOutbound.get(inb.tag);
     const connectionId = tagToConnId.get(outTag);
-    if (!connectionId || !inb.listen_port) continue;
+    if (!connectionId || !inb.listen_port) {
+      warnings.push(`Пропущен локальный SOCKS5-прокси «${inb.tag || inb.listen_port || '?'}».`);
+      continue;
+    }
     const user = Array.isArray(inb.users) ? inb.users[0] : null;
     proxies.push({
       id: newId(),
@@ -432,8 +463,8 @@ export function importRouterConfig(config, s40tunsText = '') {
     });
   }
 
-  if (!connections.length && !proxies.length) return null;
-  return { nextNumber: proxies.length + 1, connections, proxies };
+  if (!connections.length && !proxies.length && !warnings.length) return null;
+  return { nextNumber: proxies.length + 1, connections, proxies, warnings };
 }
 
 // --- Генерация config.json ---
@@ -511,7 +542,11 @@ export function buildConfig(connections, proxies, target) {
   while (tags.has(final)) final = `kvn-${final}`;
 
   return {
-    log: { level: target === 'keenetic' ? 'warn' : 'info', timestamp: true },
+    log: {
+      level: target === 'keenetic' ? 'warn' : 'info',
+      ...(target === 'keenetic' && { output: '/opt/var/log/sing-box.log' }),
+      timestamp: true,
+    },
     ...(usesDns && { dns: { servers: [{ type: 'local', tag: 'system-dns' }] } }),
     inbounds: configInbounds,
     ...(endpoints.length && { endpoints }),

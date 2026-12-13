@@ -67,8 +67,8 @@ src=$(find "$tmp" -mindepth 1 -maxdepth 1 -type d | head -n 1)
 ver=$(jq -r '.version // "0.2.0"' "$src/package.json")
 
 echo '==> Installing KVN Link (preserving existing settings and sing-box configs)...'
-mkdir -p /opt/share/www/kvn-link /opt/etc/kvn-link /opt/var/run/kvn-link/sessions /opt/bin
-chmod 700 /opt/etc/kvn-link /opt/var/run/kvn-link /opt/var/run/kvn-link/sessions
+mkdir -p /opt/share/www/kvn-link /opt/etc/kvn-link /var/run/kvn-link/sessions /opt/bin
+chmod 700 /opt/etc/kvn-link /var/run/kvn-link /var/run/kvn-link/sessions
 
 cp -f "$src/public/"* /opt/share/www/kvn-link/
 sed "s/{{VERSION}}/$ver/g" "$src/public/index.html" > /opt/share/www/kvn-link/index.html

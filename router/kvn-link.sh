@@ -48,12 +48,12 @@ cleanup() {
             if running && ! "$service" stop; then
                 echo "Cannot stop the new process. Recovery files are in $work" >&2
                 work=
-                rmdir "$state/lock" 2>/dev/null
+                rmdir "$state/lock" 2>/dev/null || rm -rf "$state/lock" 2>/dev/null
                 exit 1
             fi
             if [ -f "$work/new-interfaces" ]; then
                 while IFS= read -r name; do
-                    /bin/ndmc -c "no interface $name" >/dev/null 2>&1 || status=1
+                    /bin/ndmc -c "no interface $name" </dev/null >/dev/null 2>&1 || status=1
                 done < "$work/new-interfaces"
             fi
             restore_file "$work/old-config" "$config" 600 &&
@@ -64,7 +64,7 @@ cleanup() {
             if running && ! "$service" stop; then
                 echo "Cannot stop the new process. Recovery files are in $work" >&2
                 work=
-                rmdir "$state/lock" 2>/dev/null
+                rm -rf "$state/lock" 2>/dev/null
                 exit 1
             fi
             restore_file "$work/old-core" "$bin" 755 || restored=no
@@ -81,13 +81,26 @@ cleanup() {
         fi
     fi
     [ -z "$work" ] || rm -rf "$work"
-    rmdir "$state/lock" 2>/dev/null
+    rm -rf "$state/lock" 2>/dev/null
     exit "$status"
 }
 
 lock() {
     mkdir -p "$state" || die 'Cannot create state directory.'
-    mkdir "$state/lock" || die 'Another operation is running, or a stale lock needs inspection.'
+    if ! mkdir "$state/lock" 2>/dev/null; then
+        old_pid=$(cat "$state/lock/pid" 2>/dev/null)
+        if [ -z "$old_pid" ]; then
+            sleep 1
+            old_pid=$(cat "$state/lock/pid" 2>/dev/null)
+        fi
+        case "$old_pid" in ''|*[!0-9]*) old_pid= ;; esac
+        if [ -n "$old_pid" ] && kill -0 "$old_pid" 2>/dev/null; then
+            die 'Another operation is running.'
+        fi
+        rm -rf "$state/lock" 2>/dev/null
+        mkdir "$state/lock" || die 'Cannot create lock directory.'
+    fi
+    printf '%s\n' "$$" > "$state/lock/pid" || die 'Cannot write lock PID.'
     work= recover= was_running=no
     trap cleanup EXIT
     trap 'exit 1' HUP INT TERM
@@ -269,11 +282,191 @@ KVN_NETFILTER_HOOK
 # Собирает список интерфейсов opkgtun*, которыми управляет KVN Link
 collect_managed_interfaces() {
     {
-        if [ -f "$config" ] && [ -f "$tuns" ] && grep -Eq 'KVN_INTERFACES|/opt/etc/sing-box/config\.json' "$tuns"; then
+        if [ -f "$config" ] && [ -f "$tuns" ] && grep -Fq 'KVN_INTERFACES' "$tuns"; then
             jq -r '.inbounds[]? | select(.type == "tun") | .interface_name // empty' "$config" 2>/dev/null
         fi
         [ -r "$state/managed.interfaces" ] && cat "$state/managed.interfaces" 2>/dev/null
     } | grep -E '^opkgtun[0-9]+$' | sort -u
+}
+
+# Сохраняет однократную резервную копию исходных файлов до первого применения KVN Link
+backup_initial_files() {
+    [ -d "$state/backup" ] && return 0
+    if [ -e "$config" ] || [ -e "$tuns" ] || [ -e "$service" ]; then
+        mkdir -p "$state/backup" && chmod 700 "$state/backup" || return 1
+        [ ! -e "$config" ] || cp -p "$config" "$state/backup/config.json" || return 1
+        [ ! -e "$tuns" ] || cp -p "$tuns" "$state/backup/S40tuns" || return 1
+        [ ! -e "$service" ] || cp -p "$service" "$state/backup/S99sing-box" || return 1
+    fi
+}
+
+# Генерирует скрипт S99sing-box на стороне роутера (active или empty)
+write_singbox_script() {
+    dest=$1
+    mode=${2:-active}
+    if [ "$mode" = empty ]; then
+        cat <<'KVN_SB_EMPTY' > "$dest"
+#!/bin/sh
+PATH=/opt/sbin:/opt/bin:/opt/usr/sbin:/opt/usr/bin:/usr/sbin:/usr/bin:/sbin:/bin
+TUNS=/opt/etc/init.d/S40tuns
+
+case "$1" in
+    start) exit 0 ;;
+    stop|restart) [ -x "$TUNS" ] && "$TUNS" stop || exit 0 ;;
+    status) echo 'sing-box is disabled (empty config)'; exit 1 ;;
+    *) echo "Usage: $0 {start|stop|restart|status}" >&2; exit 2 ;;
+esac
+KVN_SB_EMPTY
+        return $?
+    fi
+    cat <<'KVN_SB_ACTIVE' > "$dest"
+#!/bin/sh
+PATH=/opt/sbin:/opt/bin:/opt/usr/sbin:/opt/usr/bin:/usr/sbin:/usr/bin:/sbin:/bin
+DAEMON=/opt/bin/sing-box
+CONFIG=/opt/etc/sing-box/config.json
+PIDFILE=/opt/var/run/sing-box.pid
+LOGFILE=/opt/var/log/sing-box.log
+TUNS=/opt/etc/init.d/S40tuns
+
+is_running() {
+    [ -s "$PIDFILE" ] &&
+    read -r pid < "$PIDFILE" &&
+    case "$pid" in
+        ''|*[!0-9]*) return 1 ;;
+        *) [ "$pid" -gt 1 ] && [ "$(readlink "/proc/$pid/exe")" = "$(readlink -f "$DAEMON")" ] ;;
+    esac
+}
+
+start() {
+    is_running && return 0
+    "$DAEMON" check -c "$CONFIG" || return 1
+    mkdir -p /opt/var/run /opt/var/log || return 1
+    if [ -f "$LOGFILE" ] && [ "$(wc -c < "$LOGFILE" 2>/dev/null || echo 0)" -gt 524288 ]; then : > "$LOGFILE"; fi
+    "$TUNS" start || return 1
+    if ! start-stop-daemon -S -b -m -p "$PIDFILE" -x "$DAEMON" -- run -c "$CONFIG"; then
+        "$TUNS" stop
+        return 1
+    fi
+    sleep 1
+    if ! is_running || ! "$TUNS" post-start; then
+        echo 'sing-box or interface setup failed' >&2
+        stop
+        return 1
+    fi
+}
+
+stop() {
+    if is_running; then
+        start-stop-daemon -K -p "$PIDFILE" -x "$DAEMON" -s TERM || return 1
+        for wait in 1 2 3 4 5; do
+            is_running || break
+            sleep 1
+        done
+        is_running && return 1
+    fi
+    rm -f "$PIDFILE"
+    "$TUNS" stop
+}
+
+case "$1" in
+    start) start ;;
+    stop) stop ;;
+    restart) stop && start ;;
+    status) if is_running; then echo "sing-box is running (PID $pid)"; else echo 'sing-box is stopped'; exit 1; fi ;;
+    *) echo "Usage: $0 {start|stop|restart|status}" >&2; exit 2 ;;
+esac
+KVN_SB_ACTIVE
+}
+
+# Генерирует скрипт S40tuns на стороне роутера из проверенного config.json и project.json
+write_tuns_from_project() {
+    cfg_src=$1
+    dest=$2
+    pfile=${KVN_LINK_PROJECT_FILE:-/opt/etc/kvn-link/project.json}
+    rows=""
+    if [ -s "$cfg_src" ]; then
+        rows=$(jq -r '.inbounds[]? | select(.type == "tun") | [.interface_name, (.address[0] // ""), (.mtu // 1400)] | @tsv' "$cfg_src" 2>/dev/null |
+        while IFS='	' read -r iface cidr mtu; do
+            case "$iface" in opkgtun[0-9]*) ;; *) continue ;; esac
+            idx=${iface#opkgtun}
+            ip=${cidr%/*}
+            prefix=${cidr#*/}
+            case "$prefix" in ''|*[!0-9]*) prefix=30 ;; esac
+            mask=$(awk -v p="$prefix" 'BEGIN {
+                m = 0; for (i = 0; i < 32; i++) m = m * 2 + (i < p ? 1 : 0);
+                printf "%d.%d.%d.%d", int(m/16777216)%256, int(m/65536)%256, int(m/256)%256, m%256;
+            }')
+            prio="auto"
+            cname="OpkgTun$idx"
+            if [ -r "$pfile" ]; then
+                meta=$(jq -r --argjson i "$idx" 'first(.connections[]? | select((.type != "socks" or .socksTun == true) and .tunIndex == $i)) | [(.tunPriority // "auto"), (.name // "")] | @tsv' "$pfile" 2>/dev/null)
+                if [ -n "$meta" ]; then
+                    mprio=${meta%%	*}
+                    mname=${meta#*	}
+                    case "$mprio" in ''|auto) prio="auto" ;; *[!0-9]*) ;; *) [ "$mprio" -gt 0 ] 2>/dev/null && prio="$mprio" ;; esac
+                    mname=$(printf '%s' "$mname" | tr -d '|"`$\r\n')
+                    [ -n "$mname" ] && cname="$mname"
+                fi
+            fi
+            printf 'OpkgTun%s|%s|%s|%s|%s|%s|%s\n' "$idx" "$iface" "$ip" "$mask" "$mtu" "$prio" "$cname"
+        done)
+    fi
+
+    cat <<'KVN_TUNS_HEAD' > "$dest"
+#!/bin/sh
+PATH=/opt/sbin:/opt/bin:/opt/usr/sbin:/opt/usr/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+setup_interface() {
+    /bin/ndmc -c "show interface $ndm" </dev/null >/dev/null 2>&1 || /bin/ndmc -c "interface $ndm" </dev/null || return 1
+    /bin/ndmc -c "interface $ndm description \"$name\"" </dev/null &&
+    /bin/ndmc -c "interface $ndm security-level public" </dev/null &&
+    /bin/ndmc -c "interface $ndm ip address $address $mask" </dev/null &&
+    /bin/ndmc -c "interface $ndm ip mtu $mtu" </dev/null &&
+    /bin/ndmc -c "interface $ndm ip global $priority" </dev/null &&
+    /bin/ndmc -c "interface $ndm up" </dev/null
+}
+
+setup_network() {
+    for wait in 1 2 3 4 5; do
+        ip link show dev "$iface" >/dev/null 2>&1 && break
+        sleep 1
+    done
+    if ! ip link show dev "$iface" >/dev/null 2>&1; then
+        echo "Interface $iface did not appear" >&2
+        return 1
+    fi
+    sysctl -w "net.ipv4.conf.$iface.rp_filter=0" >/dev/null &&
+    { iptables -t nat -C POSTROUTING -o "$iface" -j MASQUERADE 2>/dev/null ||
+      iptables -t nat -A POSTROUTING -o "$iface" -j MASQUERADE; }
+}
+
+down_interface() {
+    while iptables -t nat -C POSTROUTING -o "$iface" -j MASQUERADE 2>/dev/null; do
+        iptables -t nat -D POSTROUTING -o "$iface" -j MASQUERADE || return 1
+    done
+    /bin/ndmc -c "interface $ndm down" </dev/null
+}
+
+case "$1" in
+    start|post-start|stop) ;;
+    *) echo "Usage: $0 {start|post-start|stop}" >&2; exit 2 ;;
+esac
+
+result=0
+while IFS='|' read -r ndm iface address mask mtu priority name; do
+    [ -n "$ndm" ] || continue
+    case "$1" in
+        start) setup_interface || exit 1 ;;
+        post-start) setup_network || exit 1 ;;
+        stop) down_interface || result=1 ;;
+    esac
+done <<'KVN_INTERFACES'
+KVN_TUNS_HEAD
+    [ -n "$rows" ] && printf '%s\n' "$rows" >> "$dest"
+    cat <<'KVN_TUNS_TAIL' >> "$dest"
+KVN_INTERFACES
+exit "$result"
+KVN_TUNS_TAIL
 }
 
 # Синхронизирует маршруты по умолчанию для политик Keenetic с нашими OpkgTun*
@@ -307,7 +500,7 @@ sync_policy_routes() (
         rc_tmp=$(mktemp /tmp/.kvn-rc.XXXXXX) || { rm -f "$managed_tmp"; break; }
         collect_managed_interfaces > "$managed_tmp"
 
-        if [ -s "$managed_tmp" ] && "$ndmc_bin" -c 'show running-config' > "$rc_tmp" 2>/dev/null; then
+        if [ -s "$managed_tmp" ] && "$ndmc_bin" -c 'show running-config' </dev/null > "$rc_tmp" 2>/dev/null; then
             actions=$(awk '
                 FILENAME == ARGV[1] {
                     if ($1 ~ /^opkgtun[0-9]+$/) managed["OpkgTun" substr($1, 8)] = 1;
@@ -346,12 +539,12 @@ sync_policy_routes() (
                 printf '%s\n' "$actions" | while IFS=' ' read -r op iface pol; do
                     [ -n "$iface" ] && [ -n "$pol" ] || continue
                     if [ "$op" = "+" ]; then
-                        "$ndmc_bin" -c "ip route default $iface !$pol" >/dev/null 2>&1
+                        "$ndmc_bin" -c "ip route default $iface !$pol" </dev/null >/dev/null 2>&1
                     elif [ "$op" = "-" ]; then
-                        "$ndmc_bin" -c "no ip route default $iface !$pol" >/dev/null 2>&1
+                        "$ndmc_bin" -c "no ip route default $iface !$pol" </dev/null >/dev/null 2>&1
                     fi
                 done
-                "$ndmc_bin" -c 'system configuration save' >/dev/null 2>&1 || :
+                "$ndmc_bin" -c 'system configuration save' </dev/null >/dev/null 2>&1 || :
             fi
         fi
 
@@ -406,7 +599,7 @@ prepare_router_config() {
         awk -F '\t' '$1 !~ /^opkgtun[0-9]+$/ || $2 !~ /^[0-9.]+\/[0-9]+$/ {exit 1}' "$work/requested" ||
             die 'The bundle contains an unsupported OpkgTun interface or address.'
 
-        names=$(/bin/ndmc -c 'show running-config') || die 'Cannot read Keenetic interfaces.'
+        names=$(/bin/ndmc -c 'show running-config' </dev/null) || die 'Cannot read Keenetic interfaces.'
         printf '%s\n' "$names" | awk '$1 == "interface" && tolower($2) ~ /^opkgtun[0-9]+$/ { print tolower($2) }' > "$work/ndm-names"
         ip -o link show > "$work/links" && ip -o -4 route show table main > "$work/routes" ||
             die 'Cannot read the live interfaces and routes. Install ip-full in Entware.'
@@ -465,6 +658,7 @@ prepare_router_config() {
 
 apply_staged() {
     sh -n "$work/S40tuns" && sh -n "$work/S99sing-box" || die 'An init script has a syntax error.'
+    backup_initial_files || die 'Cannot create initial backup.'
     prepare_router_config
     "$bin" check -c "$work/config.json" || die 'The bundle is incompatible with the installed core.'
     wan_before=
@@ -489,11 +683,11 @@ apply_staged() {
     if [ -s "$work/removed-interfaces" ]; then
         while IFS= read -r ndm_name; do
             [ -n "$ndm_name" ] || continue
-            /bin/ndmc -c "no interface $ndm_name" >/dev/null 2>&1 || true
+            /bin/ndmc -c "no interface $ndm_name" </dev/null >/dev/null 2>&1 || true
         done < "$work/removed-interfaces"
     fi
     if [ -s "$work/new-interfaces" ] || [ -s "$work/removed-interfaces" ] || [ -s "$work/requested" ]; then
-        /bin/ndmc -c "system configuration save" >/dev/null 2>&1 || true
+        /bin/ndmc -c "system configuration save" </dev/null >/dev/null 2>&1 || true
     fi
     mkdir -p "$state" 2>/dev/null
     cp "$work/keep-interfaces" "$state/managed.interfaces" 2>/dev/null || true
@@ -501,6 +695,60 @@ apply_staged() {
     sync_policy_routes || :
     recover=
     echo 'Configuration applied.'
+}
+
+apply_project() {
+    [ -s "$1" ] || die 'Specify the staged config.json file.'
+    [ -x "$bin" ] || die 'Install sing-box with update first.'
+    mkdir -p "${config%/*}" "${service%/*}" || die 'Cannot create the config directories.'
+    cp "$1" "$work/config.json" || die 'Cannot stage config.json'
+    write_tuns_from_project "$work/config.json" "$work/S40tuns" || die 'Cannot build S40tuns.'
+    write_singbox_script "$work/S99sing-box" active || die 'Cannot build S99sing-box.'
+    apply_staged
+}
+
+apply_empty() {
+    mkdir -p "${config%/*}" "${service%/*}" "$state" || die 'Cannot create directories.'
+    backup_initial_files || die 'Cannot create initial backup.'
+    collect_managed_interfaces > "$work/managed"
+    : > "$work/keep-interfaces"
+    project_file=${KVN_LINK_PROJECT_FILE:-/opt/etc/kvn-link/project.json}
+    if [ -r "$project_file" ]; then
+        jq -r '.connections[]? | select((.type != "socks" or .socksTun == true) and .tunIndex != null) | "opkgtun\(.tunIndex)"' "$project_file" 2>/dev/null |
+            grep -E '^opkgtun[0-9]+$' | sort -u > "$work/keep-interfaces" || :
+    fi
+    : > "$work/removed-interfaces"
+    while IFS= read -r name; do
+        [ -n "$name" ] || continue
+        if ! grep -Fqx "$name" "$work/keep-interfaces"; then
+            printf 'OpkgTun%s\n' "${name#opkgtun}" >> "$work/removed-interfaces"
+        fi
+    done < "$work/managed"
+
+    write_tuns_from_project /dev/null "$work/S40tuns" &&
+    write_singbox_script "$work/S99sing-box" empty || die 'Cannot build empty service scripts.'
+    sh -n "$work/S40tuns" && sh -n "$work/S99sing-box" || die 'Generated script has a syntax error.'
+
+    save_file "$config" "$work/old-config"
+    save_file "$tuns" "$work/old-tuns"
+    save_file "$service" "$work/old-service"
+    stop_current
+    recover=bundle
+    rm -f "$config" &&
+    install_file "$work/S40tuns" "$tuns" 755 &&
+    install_file "$work/S99sing-box" "$service" 755 || die 'Cannot apply empty configuration.'
+    if [ -s "$work/removed-interfaces" ]; then
+        while IFS= read -r ndm_name; do
+            [ -n "$ndm_name" ] || continue
+            /bin/ndmc -c "no interface $ndm_name" </dev/null >/dev/null 2>&1 || true
+        done < "$work/removed-interfaces"
+        /bin/ndmc -c "system configuration save" </dev/null >/dev/null 2>&1 || true
+    fi
+    cp "$work/keep-interfaces" "$state/managed.interfaces" 2>/dev/null || true
+    write_netfilter_hook || die 'Cannot install Keenetic netfilter hook.'
+    sync_policy_routes || :
+    recover=
+    echo 'Services stopped and empty configuration applied.'
 }
 
 apply_bundle() {
@@ -536,7 +784,9 @@ case "$1" in
     rollback-core) lock; replace_core "$state/sing-box.previous" '' ;;
     apply) lock; apply_bundle "${2:-}" ;;
     apply-dir) lock; apply_dir "${2:-}" ;;
+    apply-project) lock; apply_project "${2:-}" ;;
+    apply-empty) lock; apply_empty ;;
     install-hooks) write_netfilter_hook || die 'Cannot install Keenetic netfilter hook.' ;;
     sync-policies) sync_policy_routes "${2:-}" ;;
-    *) die "Usage: $0 {check [vX.Y.Z]|update [vX.Y.Z]|self-update [ref]|rollback-core|apply bundle.tar|apply-dir dir|install-hooks|sync-policies [--delay]}" ;;
+    *) die "Usage: $0 {check [vX.Y.Z]|update [vX.Y.Z]|self-update [ref]|rollback-core|apply bundle.tar|apply-dir dir|apply-project config.json|apply-empty|install-hooks|sync-policies [--delay]}" ;;
 esac

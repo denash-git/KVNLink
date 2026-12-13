@@ -13,13 +13,13 @@ export function buildTunScript(connections) {
 PATH=/opt/sbin:/opt/bin:/opt/usr/sbin:/opt/usr/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 setup_interface() {
-    /bin/ndmc -c "show interface $ndm" >/dev/null 2>&1 || /bin/ndmc -c "interface $ndm" || return 1
-    /bin/ndmc -c "interface $ndm description \\"$name\\"" &&
-    /bin/ndmc -c "interface $ndm security-level public" &&
-    /bin/ndmc -c "interface $ndm ip address $address $mask" &&
-    /bin/ndmc -c "interface $ndm ip mtu $mtu" &&
-    /bin/ndmc -c "interface $ndm ip global $priority" &&
-    /bin/ndmc -c "interface $ndm up"
+    /bin/ndmc -c "show interface $ndm" </dev/null >/dev/null 2>&1 || /bin/ndmc -c "interface $ndm" </dev/null || return 1
+    /bin/ndmc -c "interface $ndm description \\"$name\\"" </dev/null &&
+    /bin/ndmc -c "interface $ndm security-level public" </dev/null &&
+    /bin/ndmc -c "interface $ndm ip address $address $mask" </dev/null &&
+    /bin/ndmc -c "interface $ndm ip mtu $mtu" </dev/null &&
+    /bin/ndmc -c "interface $ndm ip global $priority" </dev/null &&
+    /bin/ndmc -c "interface $ndm up" </dev/null
 }
 
 setup_network() {
@@ -40,7 +40,7 @@ down_interface() {
     while iptables -t nat -C POSTROUTING -o "$iface" -j MASQUERADE 2>/dev/null; do
         iptables -t nat -D POSTROUTING -o "$iface" -j MASQUERADE || return 1
     done
-    /bin/ndmc -c "interface $ndm down"
+    /bin/ndmc -c "interface $ndm down" </dev/null
 }
 
 case "$1" in
@@ -82,7 +82,9 @@ is_running() {
 start() {
     is_running && return 0
     "$DAEMON" check -c "$CONFIG" || return 1
-    mkdir -p /opt/var/run || return 1
+    mkdir -p /opt/var/run /opt/var/log || return 1
+    LOGFILE=/opt/var/log/sing-box.log
+    if [ -f "$LOGFILE" ] && [ "$(wc -c < "$LOGFILE" 2>/dev/null || echo 0)" -gt 524288 ]; then : > "$LOGFILE"; fi
     "$TUNS" start || return 1
     if ! start-stop-daemon -S -b -m -p "$PIDFILE" -x "$DAEMON" -- run -c "$CONFIG"; then
         "$TUNS" stop

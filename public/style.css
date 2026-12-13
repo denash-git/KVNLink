@@ -248,6 +248,8 @@ html.sidebar-collapsed .side-link[data-label]:hover::after {
   background: var(--row-bg); border: 1px solid var(--border-accent); border-radius: var(--radius-lg);
   padding: 16px 18px; display: grid; gap: 13px;
 }
+.card.card-inactive { opacity: .72; border-color: var(--border); }
+.card-foot .meta.warn { color: var(--danger); }
 .card-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .card-title { display: flex; align-items: center; gap: 9px; min-width: 0; }
 .card-title h3 { font-size: 14px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -392,9 +394,9 @@ dialog form { display: flex; flex-direction: column; max-height: 92vh; }
 .advanced[open] summary { color: var(--text); }
 
 /* Диалог подтверждения */
-#confirm-dialog { width: min(360px, 92vw); }
+#confirm-dialog { width: min(440px, 92vw); }
 .confirm-body { padding: 24px; display: grid; gap: 18px; }
-.confirm-body p { font-size: 15px; }
+.confirm-body p { font-size: 14.5px; line-height: 1.5; white-space: pre-line; }
 .confirm-actions { display: flex; justify-content: flex-end; gap: 9px; }
 
 /* ===== Экспорт ===== */

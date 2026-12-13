@@ -6,12 +6,15 @@ umask 077
 data_dir=${KVN_LINK_DATA_DIR:-/opt/etc/kvn-link}
 project_file=$data_dir/project.json
 settings_file=$data_dir/settings.json
-run_dir=/opt/var/run/kvn-link
+run_dir=${KVN_LINK_RUN_DIR:-/var/run/kvn-link}
 sessions_dir=$run_dir/sessions
 version_file=/opt/share/www/kvn-link/version
 kvn_cli=${KVN_LINK_CLI:-/opt/bin/kvn-link}
 repo=${KVN_LINK_REPO:-denash-git/KVNLink}
 SESSION_TTL=86400
+LOGIN_MAX_FAILS=5
+LOGIN_WINDOW=300
+LOGIN_LOCK_SEC=60
 
 mkdir -p "$data_dir" "$sessions_dir" 2>/dev/null
 
@@ -87,6 +90,58 @@ system_tuns_json() {
     printf '%s' "$out"
 }
 
+system_ports_json() {
+    own_ports=$( [ -r /opt/etc/sing-box/config.json ] &&
+        jq -r '.inbounds[]? | select(.type == "socks" and ((.tag|startswith("kvn-link-socks-")) or (.tag|startswith("kvn-route-socks-")))) | .listen_port // empty' /opt/etc/sing-box/config.json 2>/dev/null )
+    out=$(awk '
+        NR > 1 && $4 == "0A" {
+            split($2, a, ":");
+            if (a[1] == "0100007F" || a[1] == "00000000000000000000000001000000") next;
+            h = tolower(a[2]); v = 0;
+            for (i = 1; i <= length(h); i++) v = v * 16 + index("0123456789abcdef", substr(h, i, 1)) - 1;
+            if (v > 0) print v;
+        }
+    ' /proc/net/tcp /proc/net/tcp6 2>/dev/null | sort -un | while IFS= read -r p; do
+        [ -n "$p" ] || continue
+        printf '%s\n' "$own_ports" | grep -Fqx "$p" || printf '%s\n' "$p"
+    done | jq -Rsc 'split("\n") | map(select(length > 0) | tonumber)' 2>/dev/null)
+    [ -n "$out" ] || out='[]'
+    printf '%s' "$out"
+}
+
+client_in_lan() {
+    [ -n "$REMOTE_ADDR" ] || return 0
+    client_ip=${REMOTE_ADDR#::ffff:}
+    case "$client_ip" in 127.0.0.1|::1) return 0 ;; esac
+    dev=${KVN_LINK_LAN_DEVICE:-${KVN_ROUTE_LAN_DEVICE:-br0}}
+    ip_cidr=$(ip -o -4 addr show dev "$dev" 2>/dev/null | awk '$3=="inet" && / scope global/ && !/ secondary / { print $4; exit }')
+    [ -n "$ip_cidr" ] || return 0
+    awk -v client="$client_ip" -v cidr="$ip_cidr" '
+        function ip2n(ip, a, i) {
+            if (split(ip, a, ".") != 4) return -1;
+            for (i = 1; i <= 4; i++) if (a[i] !~ /^[0-9]+$/ || a[i]+0 > 255) return -1;
+            return ((a[1]*256 + a[2])*256 + a[3])*256 + a[4];
+        }
+        BEGIN {
+            split(cidr, c, "/"); p = (c[2] == "" ? 32 : c[2]+0);
+            n1 = ip2n(client); n2 = ip2n(c[1]);
+            if (n1 < 0 || n2 < 0 || p < 1 || p > 32) exit 1;
+            sz = 2 ^ (32 - p);
+            if (int(n1 / sz) == int(n2 / sz)) exit 0;
+            exit 1;
+        }
+    '
+}
+
+save_project_json() {
+    payload=$1
+    printf '%s' "$payload" | jq -e 'type == "object" and (.connections | type == "array") and (.proxies | type == "array")' >/dev/null 2>&1 || return 2
+    tmp=$(mktemp "$data_dir/.project.XXXXXX") || return 1
+    printf '%s\n' "$payload" > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$project_file" && return 0
+    rm -f "$tmp"
+    return 1
+}
+
 system_subnets_json() {
     managed=$(managed_tuns_list)
     out=$({
@@ -98,6 +153,58 @@ system_subnets_json() {
     done | sort -u | jq -Rsc 'split("\n") | map(select(length > 0))' 2>/dev/null)
     [ -n "$out" ] || out='[]'
     printf '%s' "$out"
+}
+
+system_ports_json() {
+    own_ports=$( [ -r /opt/etc/sing-box/config.json ] &&
+        jq -r '.inbounds[]? | select(.type == "socks" and ((.tag|startswith("kvn-link-socks-")) or (.tag|startswith("kvn-route-socks-")))) | .listen_port // empty' /opt/etc/sing-box/config.json 2>/dev/null )
+    out=$(awk '
+        NR > 1 && $4 == "0A" {
+            split($2, a, ":");
+            if (a[1] == "0100007F" || a[1] == "00000000000000000000000001000000") next;
+            h = tolower(a[2]); v = 0;
+            for (i = 1; i <= length(h); i++) v = v * 16 + index("0123456789abcdef", substr(h, i, 1)) - 1;
+            if (v > 0) print v;
+        }
+    ' /proc/net/tcp /proc/net/tcp6 2>/dev/null | sort -un | while IFS= read -r p; do
+        [ -n "$p" ] || continue
+        printf '%s\n' "$own_ports" | grep -Fqx "$p" || printf '%s\n' "$p"
+    done | jq -Rsc 'split("\n") | map(select(length > 0) | tonumber)' 2>/dev/null)
+    [ -n "$out" ] || out='[]'
+    printf '%s' "$out"
+}
+
+client_in_lan() {
+    [ -n "$REMOTE_ADDR" ] || return 0
+    client_ip=${REMOTE_ADDR#::ffff:}
+    case "$client_ip" in 127.0.0.1|::1) return 0 ;; esac
+    dev=${KVN_LINK_LAN_DEVICE:-${KVN_ROUTE_LAN_DEVICE:-br0}}
+    ip_cidr=$(ip -o -4 addr show dev "$dev" 2>/dev/null | awk '$3=="inet" && / scope global/ && !/ secondary / { print $4; exit }')
+    [ -n "$ip_cidr" ] || return 0
+    awk -v client="$client_ip" -v cidr="$ip_cidr" '
+        function ip2n(ip, a, i) {
+            if (split(ip, a, ".") != 4) return -1;
+            for (i = 1; i <= 4; i++) if (a[i] !~ /^[0-9]+$/ || a[i]+0 > 255) return -1;
+            return ((a[1]*256 + a[2])*256 + a[3])*256 + a[4];
+        }
+        BEGIN {
+            split(cidr, c, "/"); p = (c[2] == "" ? 32 : c[2]+0);
+            n1 = ip2n(client); n2 = ip2n(c[1]);
+            if (n1 < 0 || n2 < 0 || p < 1 || p > 32) exit 1;
+            sz = 2 ^ (32 - p);
+            if (int(n1 / sz) == int(n2 / sz)) exit 0;
+            exit 1;
+        }
+    '
+}
+
+save_project_json() {
+    payload=$1
+    printf '%s' "$payload" | jq -e 'type == "object" and (.connections | type == "array") and (.proxies | type == "array")' >/dev/null 2>&1 || return 2
+    tmp=$(mktemp "$data_dir/.project.XXXXXX") || return 1
+    printf '%s\n' "$payload" > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$project_file" && return 0
+    rm -f "$tmp"
+    return 1
 }
 
 detect_lan_ip() {
@@ -142,7 +249,68 @@ auth_keenetic() {
     code=$(curl -sSk -o /dev/null -w '%{http_code}' -b "$cj" --connect-timeout 3 --max-time 5 \
         -H 'Content-Type: application/json' -d "$payload" "$rci/auth") || { rm -f "$cj"; return 2; }
     rm -f "$cj"
-    [ "$code" = 200 ]
+    [ "$code" = 200 ] || return 1
+    /bin/ndmc -c 'show running-config' </dev/null 2>/dev/null | awk -v target="$login" '
+        $1 == "user" { in_user = ($2 == target); if (in_user) { found = 1; has_http = 0; is_mgr = 0 } next }
+        in_user && $1 == "!" { in_user = 0; next }
+        in_user && $1 == "tag" && $2 == "http" { has_http = 1 }
+        in_user && $1 == "tag" && $2 == "manager" { is_mgr = 1 }
+        END { exit (found && has_http && !is_mgr ? 0 : 1) }
+    ' || return 3
+}
+
+login_fail_file() {
+    key=$(printf '%s' "${REMOTE_ADDR:-local}" | tr -c 'A-Za-z0-9._-' '_')
+    printf '%s/fail_%s' "$run_dir" "$key"
+}
+
+check_login_limit() {
+    f=$(login_fail_file)
+    [ -r "$f" ] || return 0
+    IFS='|' read -r count first_ts lock_until < "$f" 2>/dev/null || return 0
+    now=$(date +%s)
+    case "$lock_until" in ''|*[!0-9]*) lock_until=0 ;; esac
+    if [ "$now" -lt "$lock_until" ]; then
+        printf '%s' "$((lock_until - now))"
+        return 1
+    fi
+    return 0
+}
+
+record_login_failure() {
+    f=$(login_fail_file)
+    now=$(date +%s)
+    count=0
+    first_ts=$now
+    if [ -r "$f" ]; then
+        IFS='|' read -r prev_count prev_first _ < "$f" 2>/dev/null || :
+        case "$prev_count" in ''|*[!0-9]*) prev_count=0 ;; esac
+        case "$prev_first" in ''|*[!0-9]*) prev_first=$now ;; esac
+        if [ $((now - prev_first)) -le "$LOGIN_WINDOW" ]; then
+            count=$prev_count
+            first_ts=$prev_first
+        fi
+    fi
+    count=$((count + 1))
+    lock_until=0
+    [ "$count" -ge "$LOGIN_MAX_FAILS" ] && lock_until=$((now + LOGIN_LOCK_SEC))
+    printf '%s|%s|%s\n' "$count" "$first_ts" "$lock_until" > "$f"
+}
+
+clear_login_failures() {
+    rm -f "$(login_fail_file)" 2>/dev/null
+}
+
+prune_expired_sessions() {
+    now=$(date +%s)
+    for sf in "$sessions_dir"/*; do
+        [ -f "$sf" ] || continue
+        f_exp=$(sed -n '2p' "$sf" 2>/dev/null)
+        case "$f_exp" in
+            ''|*[!0-9]*) rm -f "$sf" ;;
+            *) [ "$now" -ge "$f_exp" ] && rm -f "$sf" ;;
+        esac
+    done
 }
 
 cookie_sid() {
@@ -160,8 +328,10 @@ current_user() {
         rm -f "$sessions_dir/$sid"
         return 1
     fi
-    new_exp=$((now + SESSION_TTL))
-    printf '%s\n%s\n' "$user" "$new_exp" > "$sessions_dir/$sid"
+    if [ $((exp - now)) -lt $((SESSION_TTL / 2)) ]; then
+        new_exp=$((now + SESSION_TTL))
+        printf '%s\n%s\n' "$user" "$new_exp" > "$sessions_dir/$sid"
+    fi
     printf '%s' "$user"
 }
 
@@ -276,6 +446,8 @@ lan=$(detect_lan_ip)
 settings_json=$(read_settings)
 pending=$(printf '%s' "$settings_json" | jq -r '.pendingApply')
 
+client_in_lan || json_reply '403 Forbidden' '{"error":"Доступ к панели разрешён только из локальной сети роутера"}'
+
 case "$REQUEST_METHOD:$route" in
     GET:/session)
         if user=$(current_user); then
@@ -286,6 +458,9 @@ case "$REQUEST_METHOD:$route" in
         fi
         ;;
     POST:/login)
+        if wait_sec=$(check_login_limit); then :; else
+            json_reply '429 Too Many Requests' "$(jq -nc --arg e "Слишком много попыток входа. Повторите через ${wait_sec} сек." '{error:$e}')"
+        fi
         body=$(read_body)
         login=$(printf '%s' "$body" | jq -r '.login // ""' 2>/dev/null)
         password=$(printf '%s' "$body" | jq -r '.password // ""' 2>/dev/null)
@@ -293,7 +468,13 @@ case "$REQUEST_METHOD:$route" in
         auth_keenetic "$login" "$password"
         rc=$?
         [ "$rc" -eq 2 ] && json_reply '502 Bad Gateway' '{"error":"Нет связи с роутером Keenetic"}'
-        [ "$rc" -ne 0 ] && json_reply '401 Unauthorized' '{"error":"Неверный логин или пароль"}'
+        [ "$rc" -eq 3 ] && json_reply '403 Forbidden' '{"error":"Недостаточно прав: войдите под учётной записью администратора Keenetic"}'
+        if [ "$rc" -ne 0 ]; then
+            record_login_failure
+            json_reply '401 Unauthorized' '{"error":"Неверный логин или пароль"}'
+        fi
+        clear_login_failures
+        prune_expired_sessions
         sid=$(dd if=/dev/urandom bs=16 count=1 2>/dev/null | md5sum | awk '{print $1}')
         [ "${#sid}" -eq 32 ] || json_reply '500 Internal Server Error' '{"error":"Не удалось создать сессию"}'
         exp=$(($(date +%s) + SESSION_TTL))
@@ -315,27 +496,25 @@ case "$REQUEST_METHOD:$route" in
     GET:/project)
         sys_tuns=$(system_tuns_json)
         sys_nets=$(system_subnets_json)
+        sys_ports=$(system_ports_json)
         if [ -r "$project_file" ]; then
-            payload=$(jq -c --argjson p "$pending" --argjson st "$sys_tuns" --argjson sn "$sys_nets" '{project: ., pendingApply: $p, systemTuns: $st, systemSubnets: $sn}' "$project_file" 2>/dev/null) || payload='{"project":null,"pendingApply":false}'
+            payload=$(jq -c --argjson p "$pending" --argjson st "$sys_tuns" --argjson sn "$sys_nets" --argjson sp "$sys_ports" '{project: ., pendingApply: $p, systemTuns: $st, systemSubnets: $sn, systemPorts: $sp}' "$project_file" 2>/dev/null) || payload='{"project":null,"pendingApply":false}'
             json_reply '200 OK' "$payload"
         elif [ -r /opt/etc/sing-box/config.json ]; then
             tuns_txt=""
             [ -r /opt/etc/init.d/S40tuns ] && tuns_txt=$(cat /opt/etc/init.d/S40tuns 2>/dev/null)
-            payload=$(jq -c --argjson p "$pending" --arg t "$tuns_txt" --argjson st "$sys_tuns" --argjson sn "$sys_nets" '{project: null, pendingApply: $p, systemTuns: $st, systemSubnets: $sn, existingRouter: {config: ., s40tuns: $t}}' /opt/etc/sing-box/config.json 2>/dev/null) || payload='{"project":null,"pendingApply":false}'
+            payload=$(jq -c --argjson p "$pending" --arg t "$tuns_txt" --argjson st "$sys_tuns" --argjson sn "$sys_nets" --argjson sp "$sys_ports" '{project: null, pendingApply: $p, systemTuns: $st, systemSubnets: $sn, systemPorts: $sp, existingRouter: {config: ., s40tuns: $t}}' /opt/etc/sing-box/config.json 2>/dev/null) || payload='{"project":null,"pendingApply":false}'
             json_reply '200 OK' "$payload"
         else
-            json_reply '200 OK' "$(jq -nc --argjson p "$pending" --argjson st "$sys_tuns" --argjson sn "$sys_nets" '{project:null, pendingApply:$p, systemTuns:$st, systemSubnets:$sn}')"
+            json_reply '200 OK' "$(jq -nc --argjson p "$pending" --argjson st "$sys_tuns" --argjson sn "$sys_nets" --argjson sp "$sys_ports" '{project:null, pendingApply:$p, systemTuns:$st, systemSubnets:$sn, systemPorts:$sp}')"
         fi
         ;;
     PUT:/project)
         body=$(read_body)
-        printf '%s' "$body" | jq -e 'type == "object" and (.connections | type == "array") and (.proxies | type == "array")' >/dev/null 2>&1 ||
-            json_reply '400 Bad Request' '{"error":"Неверный формат проекта"}'
-        tmp=$(mktemp "$data_dir/.project.XXXXXX") || json_reply '500 Internal Server Error' '{"error":"Ошибка сохранения"}'
-        printf '%s\n' "$body" > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$project_file" || {
-            rm -f "$tmp"
-            json_reply '500 Internal Server Error' '{"error":"Не удалось записать проект"}'
-        }
+        save_project_json "$body"
+        prc=$?
+        [ "$prc" -eq 2 ] && json_reply '400 Bad Request' '{"error":"Неверный формат проекта"}'
+        [ "$prc" -ne 0 ] && json_reply '500 Internal Server Error' '{"error":"Не удалось записать проект"}'
         case "$QUERY_STRING" in
             *clean=1*)
                 write_settings_patch '{"pendingApply":false}' >/dev/null 2>&1
@@ -350,20 +529,30 @@ case "$REQUEST_METHOD:$route" in
     POST:/apply)
         [ -x "$kvn_cli" ] || json_reply '500 Internal Server Error' '{"error":"Утилита /opt/bin/kvn-link не найдена"}'
         body=$(read_body)
-        stage=$(mktemp -d "$run_dir/apply.XXXXXX") || json_reply '500 Internal Server Error' '{"error":"Ошибка подготовки файлов"}'
-        if ! printf '%s' "$body" | jq -e '.config != null and (.tunScript | type == "string") and (.singBoxScript | type == "string")' >/dev/null 2>&1; then
-            rm -rf "$stage"
-            json_reply '400 Bad Request' '{"error":"Некорректный комплект конфигурации"}'
+        if printf '%s' "$body" | jq -e '.project != null' >/dev/null 2>&1; then
+            proj_json=$(printf '%s' "$body" | jq -c '.project')
+            save_project_json "$proj_json"
+            prc=$?
+            [ "$prc" -eq 2 ] && json_reply '400 Bad Request' '{"error":"Неверный формат проекта"}'
+            [ "$prc" -ne 0 ] && json_reply '500 Internal Server Error' '{"error":"Не удалось сохранить проект"}'
         fi
-        printf '%s' "$body" | jq '.config' > "$stage/config.json" &&
-        printf '%s' "$body" | jq -r '.tunScript' > "$stage/S40tuns" &&
-        printf '%s' "$body" | jq -r '.singBoxScript' > "$stage/S99sing-box" || {
+        if printf '%s' "$body" | jq -e '.empty == true' >/dev/null 2>&1; then
+            out=$("$kvn_cli" apply-empty 2>&1)
+            rc=$?
+        else
+            stage=$(mktemp -d "$run_dir/apply.XXXXXX") || json_reply '500 Internal Server Error' '{"error":"Ошибка подготовки файлов"}'
+            if ! printf '%s' "$body" | jq -e '.config != null' >/dev/null 2>&1; then
+                rm -rf "$stage"
+                json_reply '400 Bad Request' '{"error":"Некорректный комплект конфигурации"}'
+            fi
+            printf '%s' "$body" | jq '.config' > "$stage/config.json" || {
+                rm -rf "$stage"
+                json_reply '500 Internal Server Error' '{"error":"Не удалось распаковать конфигурацию"}'
+            }
+            out=$("$kvn_cli" apply-project "$stage/config.json" 2>&1)
+            rc=$?
             rm -rf "$stage"
-            json_reply '500 Internal Server Error' '{"error":"Не удалось распаковать комплект"}'
-        }
-        out=$("$kvn_cli" apply-dir "$stage" 2>&1)
-        rc=$?
-        rm -rf "$stage"
+        fi
         if [ "$rc" -eq 0 ]; then
             write_settings_patch '{"pendingApply":false}' >/dev/null 2>&1
             json_reply '200 OK' '{"ok":true,"pendingApply":false}'
