@@ -10,6 +10,7 @@ service=/opt/etc/init.d/S99sing-box
 pidfile=/opt/var/run/sing-box.pid
 state=/opt/var/lib/kvn-link
 web_dir=/opt/share/www/kvn-link
+cli=/opt/bin/kvn-link
 lighttpd_main=/opt/etc/lighttpd/lighttpd.conf
 lighttpd_dropin=/opt/etc/lighttpd/conf.d/90-kvn-link.conf
 lighttpd_service=/opt/etc/init.d/S80lighttpd
@@ -70,10 +71,16 @@ cleanup() {
             restore_file "$work/old-core" "$bin" 755 || restored=no
             if [ "$restored" = yes ] && [ "$was_running" = yes ] && ! running; then "$service" start || status=1; fi
         elif [ "$recover" = web ]; then
-            if [ -d "$work/old-web" ]; then
-                rm -rf "$web_dir" && cp -a "$work/old-web" "$web_dir" || restored=no
+            rm -rf "$web_dir" || restored=no
+            if [ -d "$work/old-web" ] && [ ! -e "$web_dir" ]; then
+                mv "$work/old-web" "$web_dir" || restored=no
             fi
-            restore_file "$work/old-dropin" "$lighttpd_dropin" 644 || restored=no
+            restore_web_file "$work/old-cli" "$cli" || restored=no
+            restore_web_file "$work/old-hook" "$netfilter_hook" || restored=no
+            if [ "$new_dropin" = yes ]; then rm -f "$lighttpd_dropin" || restored=no; fi
+            if [ -n "$restore_service" ]; then
+                "$lighttpd_service" "$restore_service" || echo 'Cannot restore lighttpd state.' >&2
+            fi
         fi
         if [ "$restored" != yes ]; then
             echo "Restore failed. Recovery files are in $work" >&2
@@ -195,6 +202,10 @@ update() {
     replace_core "$work/candidate" "${tag#v}"
 }
 
+restore_web_file() {
+    if [ -f "$1" ]; then mv -f "$1" "$2"; else rm -f "$2"; fi
+}
+
 self_update() {
     ref=${1:-main}
     url="https://github.com/$repo/archive/refs/heads/$ref.tar.gz"
@@ -205,12 +216,21 @@ self_update() {
     src=$(find "$work/src" -mindepth 1 -maxdepth 1 -type d | head -n 1)
     [ -f "$src/package.json" ] && [ -d "$src/public" ] && [ -f "$src/router/api.sh" ] || die 'Invalid KVN Link archive.'
 
-    [ -d "$web_dir" ] && cp -a "$web_dir" "$work/old-web"
-    save_file "$lighttpd_dropin" "$work/old-dropin"
+    ver=$(jq -er '.version' "$src/package.json") || die 'Missing KVN Link version.'
+    if [ -L "$web_dir" ] || { [ -e "$web_dir" ] && [ ! -d "$web_dir" ]; }; then
+        die "Expected a web directory at $web_dir"
+    fi
+    if [ -d "$web_dir" ]; then
+        cp -a "$web_dir" "$work/old-web" || die 'Cannot back up the web directory.'
+    fi
+    save_file "$cli" "$work/old-cli"
+    save_file "$netfilter_hook" "$work/old-hook"
+    new_dropin=yes
+    if [ -f "$lighttpd_dropin" ]; then new_dropin=no; fi
+    restore_service=
     recover=web
 
-    ver=$(jq -r '.version // "0.2.0"' "$src/package.json")
-    mkdir -p "$web_dir" || die 'Cannot prepare web directory.'
+    mkdir -p -m 755 "$web_dir" || die 'Cannot prepare web directory.'
     cp -f "$src/public/"* "$web_dir/" &&
     sed "s/{{VERSION}}/$ver/g" "$src/public/index.html" > "$web_dir/index.html" &&
     for js in app.js config.js keenetic.js; do
@@ -220,17 +240,19 @@ self_update() {
     printf '%s\n' "$ver" > "$web_dir/version" &&
     chmod 644 "$web_dir/"* &&
     install_file "$src/router/api.sh" "$web_dir/api.sh" 755 &&
-    install_file "$src/router/kvn-link.sh" /opt/bin/kvn-link 755 || die 'Cannot install updated files.'
+    install_file "$src/router/kvn-link.sh" "$cli" 755 || die 'Cannot install updated files.'
 
-    if [ ! -f "$lighttpd_dropin" ] && [ -f "$src/router/90-kvn-link.conf" ]; then
+    "$cli" install-hooks || die 'Cannot install Keenetic netfilter hook.'
+    if [ "$new_dropin" = yes ]; then
         install_file "$src/router/90-kvn-link.conf" "$lighttpd_dropin" 644 || die 'Cannot install lighttpd drop-in.'
         /opt/sbin/lighttpd -t -f "$lighttpd_main" >/dev/null 2>&1 || die 'Invalid lighttpd configuration.'
-        [ -x "$lighttpd_service" ] && "$lighttpd_service" restart >/dev/null 2>&1 || die 'Cannot restart lighttpd.'
+        restore_service=stop
+        if pidof lighttpd >/dev/null 2>&1; then restore_service=restart; fi
+        "$lighttpd_service" restart >/dev/null 2>&1 || die 'Cannot restart lighttpd.'
     fi
 
-    /opt/bin/kvn-link install-hooks || die 'Cannot install Keenetic netfilter hook.'
-    /opt/bin/kvn-link sync-policies </dev/null >/dev/null 2>&1 || :
     recover=
+    "$cli" sync-policies </dev/null >/dev/null 2>&1 || :
     echo "KVN Link updated to v$ver"
 }
 

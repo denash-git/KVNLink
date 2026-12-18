@@ -64,33 +64,86 @@ tar -xzf "$tmp/src.tar.gz" -C "$tmp"
 src=$(find "$tmp" -mindepth 1 -maxdepth 1 -type d | head -n 1)
 [ -f "$src/package.json" ] && [ -d "$src/public" ] && [ -f "$src/router/api.sh" ] || { echo 'Invalid repository archive.' >&2; exit 1; }
 
-ver=$(jq -r '.version // "0.2.0"' "$src/package.json")
+ver=$(jq -er '.version' "$src/package.json")
+
+web=/opt/share/www/kvn-link
+cli=/opt/bin/kvn-link
+hook=${KVN_LINK_NETFILTER_HOOK:-/opt/etc/ndm/netfilter.d/99-kvn-link.sh}
+dropin=/opt/etc/lighttpd/conf.d/90-kvn-link.conf
+service=/opt/etc/init.d/S80lighttpd
+restore_service=
+
+restore_path() {
+    if [ -e "$backup/$1" ]; then
+        mv -f "$backup/$1" "$2"
+    else
+        rm -f "$2"
+    fi
+}
+
+rollback() {
+    trap - EXIT HUP INT TERM
+    set +e
+    echo 'Restoring the previous KVN Link installation.' >&2
+    restored=yes
+    rm -rf "$web" || restored=no
+    if [ -d "$backup/web" ] && [ ! -e "$web" ]; then
+        mv "$backup/web" "$web" || restored=no
+    fi
+    restore_path cli "$cli" || restored=no
+    restore_path hook "$hook" || restored=no
+    if [ "$new_dropin" = yes ]; then rm -f "$dropin" || restored=no; fi
+    if [ -n "$restore_service" ]; then
+        "$service" "$restore_service" || echo 'WARNING: Cannot restore lighttpd state.' >&2
+    fi
+    for dir in $new_dirs; do rmdir "$dir" 2>/dev/null || :; done
+    if [ "$restored" = yes ]; then
+        rm -rf "$tmp"
+    else
+        echo "Recovery incomplete. Backup retained at $backup" >&2
+    fi
+    exit 1
+}
 
 echo '==> Installing KVN Link (preserving existing settings and sing-box configs)...'
-mkdir -p /opt/share/www/kvn-link /opt/etc/kvn-link /var/run/kvn-link/sessions /opt/bin
+backup=$tmp/backup
+mkdir -m 700 "$backup"
+if [ -L "$web" ] || { [ -e "$web" ] && [ ! -d "$web" ]; }; then
+    echo "Expected a web directory at $web" >&2
+    exit 1
+fi
+[ ! -e "$web" ] || cp -a "$web" "$backup/web"
+[ ! -e "$cli" ] || cp -a "$cli" "$backup/cli"
+[ ! -e "$hook" ] || cp -a "$hook" "$backup/hook"
+new_dropin=yes
+if [ -f "$dropin" ]; then new_dropin=no; fi
+# Remove only directories created by this installation, and only if still empty.
+new_dirs=
+for dir in /opt/etc/kvn-link /var/run/kvn-link /var/run/kvn-link/sessions /opt/var/lib/kvn-link; do
+    if [ ! -d "$dir" ]; then new_dirs="$dir $new_dirs"; fi
+done
+trap rollback EXIT
+trap 'exit 1' HUP INT TERM
+mkdir -p "$web" /opt/etc/kvn-link /var/run/kvn-link/sessions /opt/bin
 chmod 700 /opt/etc/kvn-link /var/run/kvn-link /var/run/kvn-link/sessions
 
-cp -f "$src/public/"* /opt/share/www/kvn-link/
-sed "s/{{VERSION}}/$ver/g" "$src/public/index.html" > /opt/share/www/kvn-link/index.html
+cp -f "$src/public/"* "$web/"
+sed "s/{{VERSION}}/$ver/g" "$src/public/index.html" > "$web/index.html"
 for js in app.js config.js keenetic.js; do
     sed "s#'./config\.js'#'./config.js?v=$ver'#g; s#'./keenetic\.js'#'./keenetic.js?v=$ver'#g; s#'./protocols\.js'#'./protocols.js?v=$ver'#g" \
-        "$src/public/$js" > "/opt/share/www/kvn-link/$js"
+        "$src/public/$js" > "$web/$js"
 done
-printf '%s\n' "$ver" > /opt/share/www/kvn-link/version
-chmod 644 /opt/share/www/kvn-link/*
+printf '%s\n' "$ver" > "$web/version"
+chmod 644 "$web/"*
 
-cp -f "$src/router/api.sh" /opt/share/www/kvn-link/api.sh
-chmod 755 /opt/share/www/kvn-link/api.sh
+cp -f "$src/router/api.sh" "$web/api.sh"
+chmod 755 "$web/api.sh"
 
-cp -f "$src/router/kvn-link.sh" /opt/bin/kvn-link
-chmod 755 /opt/bin/kvn-link
-/opt/bin/kvn-link install-hooks || echo 'WARNING: Could not install Keenetic netfilter hook.' >&2
+cp -f "$src/router/kvn-link.sh" "$cli"
+chmod 755 "$cli"
+"$cli" install-hooks
 
-dropin=/opt/etc/lighttpd/conf.d/90-kvn-link.conf
-dropin_bak=""
-if [ -f "$dropin" ]; then
-    dropin_bak="$tmp/90-kvn-link.conf.bak"
-    cp "$dropin" "$dropin_bak"
+if [ "$new_dropin" = no ]; then
     echo '==> Existing 90-kvn-link.conf preserved (not overwritten).'
 else
     cp "$src/router/90-kvn-link.conf" "$dropin"
@@ -98,18 +151,22 @@ else
 fi
 
 if ! /opt/sbin/lighttpd -t -f /opt/etc/lighttpd/lighttpd.conf >/dev/null 2>&1; then
-    echo 'ERROR: lighttpd configuration test failed — rolling back 90-kvn-link.conf.' >&2
-    if [ -n "$dropin_bak" ]; then cp "$dropin_bak" "$dropin"; else rm -f "$dropin"; fi
+    echo 'ERROR: lighttpd configuration test failed.' >&2
     exit 1
 fi
 
+echo '==> Reloading Entware lighttpd...'
+restore_service=stop
+if pidof lighttpd >/dev/null 2>&1; then restore_service=restart; fi
+"$service" restart
+
 if [ ! -x /opt/bin/sing-box ] || ! /opt/bin/sing-box version 2>/dev/null | grep -q '\-lx\.'; then
     echo '==> Installing sing-box-lx core...'
-    /opt/bin/kvn-link update || echo 'WARNING: Could not install sing-box-lx automatically. Run: /opt/bin/kvn-link update'
+    "$cli" update
 fi
 
-echo '==> Reloading Entware lighttpd...'
-/opt/etc/init.d/S80lighttpd restart
+trap 'rm -rf "$tmp"' EXIT
+trap - HUP INT TERM
 
 port=$(awk -F'==' '/\$SERVER\["socket"\]/{ gsub(/[^0-9]/,"",$2); print $2; exit }' "$dropin")
 [ -n "$port" ] || port=2026

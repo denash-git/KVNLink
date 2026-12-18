@@ -90,58 +90,6 @@ system_tuns_json() {
     printf '%s' "$out"
 }
 
-system_ports_json() {
-    own_ports=$( [ -r /opt/etc/sing-box/config.json ] &&
-        jq -r '.inbounds[]? | select(.type == "socks" and ((.tag|startswith("kvn-link-socks-")) or (.tag|startswith("kvn-route-socks-")))) | .listen_port // empty' /opt/etc/sing-box/config.json 2>/dev/null )
-    out=$(awk '
-        NR > 1 && $4 == "0A" {
-            split($2, a, ":");
-            if (a[1] == "0100007F" || a[1] == "00000000000000000000000001000000") next;
-            h = tolower(a[2]); v = 0;
-            for (i = 1; i <= length(h); i++) v = v * 16 + index("0123456789abcdef", substr(h, i, 1)) - 1;
-            if (v > 0) print v;
-        }
-    ' /proc/net/tcp /proc/net/tcp6 2>/dev/null | sort -un | while IFS= read -r p; do
-        [ -n "$p" ] || continue
-        printf '%s\n' "$own_ports" | grep -Fqx "$p" || printf '%s\n' "$p"
-    done | jq -Rsc 'split("\n") | map(select(length > 0) | tonumber)' 2>/dev/null)
-    [ -n "$out" ] || out='[]'
-    printf '%s' "$out"
-}
-
-client_in_lan() {
-    [ -n "$REMOTE_ADDR" ] || return 0
-    client_ip=${REMOTE_ADDR#::ffff:}
-    case "$client_ip" in 127.0.0.1|::1) return 0 ;; esac
-    dev=${KVN_LINK_LAN_DEVICE:-${KVN_ROUTE_LAN_DEVICE:-br0}}
-    ip_cidr=$(ip -o -4 addr show dev "$dev" 2>/dev/null | awk '$3=="inet" && / scope global/ && !/ secondary / { print $4; exit }')
-    [ -n "$ip_cidr" ] || return 0
-    awk -v client="$client_ip" -v cidr="$ip_cidr" '
-        function ip2n(ip, a, i) {
-            if (split(ip, a, ".") != 4) return -1;
-            for (i = 1; i <= 4; i++) if (a[i] !~ /^[0-9]+$/ || a[i]+0 > 255) return -1;
-            return ((a[1]*256 + a[2])*256 + a[3])*256 + a[4];
-        }
-        BEGIN {
-            split(cidr, c, "/"); p = (c[2] == "" ? 32 : c[2]+0);
-            n1 = ip2n(client); n2 = ip2n(c[1]);
-            if (n1 < 0 || n2 < 0 || p < 1 || p > 32) exit 1;
-            sz = 2 ^ (32 - p);
-            if (int(n1 / sz) == int(n2 / sz)) exit 0;
-            exit 1;
-        }
-    '
-}
-
-save_project_json() {
-    payload=$1
-    printf '%s' "$payload" | jq -e 'type == "object" and (.connections | type == "array") and (.proxies | type == "array")' >/dev/null 2>&1 || return 2
-    tmp=$(mktemp "$data_dir/.project.XXXXXX") || return 1
-    printf '%s\n' "$payload" > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$project_file" && return 0
-    rm -f "$tmp"
-    return 1
-}
-
 system_subnets_json() {
     managed=$(managed_tuns_list)
     out=$({
