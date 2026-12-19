@@ -2,6 +2,12 @@ name: Publish router release
 on:
   push:
     tags: ['v*.*.*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to publish
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -9,18 +15,22 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     steps:
+      - name: Validate release tag
+        run: '[[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]'
       - uses: actions/checkout@v4
         with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
           persist-credentials: false
       - name: Validate tag and build router archive
         run: |
           set -euo pipefail
-          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          test "$GITHUB_REF_NAME" = "v$(jq -er .version package.json)"
+          test "$RELEASE_TAG" = "v$(jq -er .version package.json)"
           for file in router/*.sh; do sh -n "$file"; done
           for file in public/*.js; do node --check "$file"; done
-          git archive --format=tar.gz --prefix="KVNLink-$GITHUB_REF_NAME/" \
+          git archive --format=tar.gz --prefix="KVNLink-$RELEASE_TAG/" \
             -o kvn-link-router.tar.gz HEAD package.json public router
           tar -tzf kvn-link-router.tar.gz
           sha256sum kvn-link-router.tar.gz
@@ -28,8 +38,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          notes="releases/$GITHUB_REF_NAME.md"
+          notes="releases/$RELEASE_TAG.md"
           args=(--generate-notes)
           if [[ -s "$notes" ]]; then args=(--notes-file "$notes"); fi
-          gh release create "$GITHUB_REF_NAME" kvn-link-router.tar.gz \
-            --verify-tag --title "KVN Link $GITHUB_REF_NAME" "${args[@]}"
+          gh release create "$RELEASE_TAG" kvn-link-router.tar.gz \
+            --verify-tag --title "KVN Link $RELEASE_TAG" "${args[@]}"
