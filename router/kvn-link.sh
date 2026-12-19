@@ -207,9 +207,14 @@ restore_web_file() {
 }
 
 self_update() {
-    ref=${1:-main}
-    url="https://github.com/$repo/archive/refs/heads/$ref.tar.gz"
-    case "$ref" in v[0-9]*) url="https://github.com/$repo/archive/refs/tags/$ref.tar.gz" ;; esac
+    ref=${1:-latest}
+    base="https://github.com/$repo"
+    case "$ref" in
+        latest) url="$base/releases/latest/download/kvn-link-router.tar.gz" ;;
+        v0.2.[0-9]|v0.2.1[0-5]) url="$base/archive/refs/tags/$ref.tar.gz" ;;
+        v[0-9]*) url="$base/releases/download/$ref/kvn-link-router.tar.gz" ;;
+        *) url="$base/archive/refs/heads/$ref.tar.gz" ;;
+    esac
 
     curl -fsSL --retry 2 --connect-timeout 10 --max-time 120 -o "$work/src.tar.gz" "$url" || die 'Cannot download KVN Link update from GitHub.'
     mkdir -p "$work/src" && tar -xzf "$work/src.tar.gz" -C "$work/src" || die 'Cannot extract update archive.'
@@ -217,6 +222,9 @@ self_update() {
     [ -f "$src/package.json" ] && [ -d "$src/public" ] && [ -f "$src/router/api.sh" ] || die 'Invalid KVN Link archive.'
 
     ver=$(jq -er '.version' "$src/package.json") || die 'Missing KVN Link version.'
+    case "$ref" in
+        v[0-9]*) [ "v$ver" = "$ref" ] || die "Expected $ref, got v$ver." ;;
+    esac
     if [ -L "$web_dir" ] || { [ -e "$web_dir" ] && [ ! -d "$web_dir" ]; }; then
         die "Expected a web directory at $web_dir"
     fi
@@ -802,7 +810,7 @@ case "$1" in
         printf '%s\n' "$archive" "$digest" "$url"
         ;;
     update) lock; update "${2:-latest}" ;;
-    self-update) lock; self_update "${2:-main}" ;;
+    self-update) lock; self_update "${2:-latest}" ;;
     rollback-core) lock; replace_core "$state/sing-box.previous" '' ;;
     apply) lock; apply_bundle "${2:-}" ;;
     apply-dir) lock; apply_dir "${2:-}" ;;

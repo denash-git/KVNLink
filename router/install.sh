@@ -7,7 +7,7 @@ set -e
 PATH=/opt/sbin:/opt/bin:/opt/usr/sbin:/opt/usr/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 REPO=${1:-${KVN_LINK_REPO:-denash-git/KVNLink}}
-REF=${2:-${KVN_LINK_REF:-main}}
+REF=${2:-${KVN_LINK_REF:-latest}}
 service=/opt/etc/init.d/S80lighttpd
 main_conf=/opt/etc/lighttpd/lighttpd.conf
 port_conf=/opt/etc/lighttpd/conf.d/20-kvn-link-port.conf
@@ -68,16 +68,24 @@ ensure_packages
 tmp=$(mktemp -d /tmp/kvn-link-install.XXXXXX)
 trap 'rm -rf "$tmp"' EXIT
 
-url="https://github.com/$REPO/archive/refs/heads/$REF.tar.gz"
-case "$REF" in v[0-9]*) url="https://github.com/$REPO/archive/refs/tags/$REF.tar.gz" ;; esac
+base="https://github.com/$REPO"
+case "$REF" in
+    latest) url="$base/releases/latest/download/kvn-link-router.tar.gz" ;;
+    v0.2.[0-9]|v0.2.1[0-5]) url="$base/archive/refs/tags/$REF.tar.gz" ;;
+    v[0-9]*) url="$base/releases/download/$REF/kvn-link-router.tar.gz" ;;
+    *) url="$base/archive/refs/heads/$REF.tar.gz" ;;
+esac
 
 echo "==> Downloading $url..."
-curl -fsSL -o "$tmp/src.tar.gz" "$url"
+curl -fsSL --retry 2 --connect-timeout 10 --max-time 120 -o "$tmp/src.tar.gz" "$url"
 tar -xzf "$tmp/src.tar.gz" -C "$tmp"
 src=$(find "$tmp" -mindepth 1 -maxdepth 1 -type d | head -n 1)
 [ -f "$src/package.json" ] && [ -d "$src/public" ] && [ -f "$src/router/api.sh" ] || { echo 'Invalid repository archive.' >&2; exit 1; }
 
 ver=$(jq -er '.version' "$src/package.json")
+case "$REF" in
+    v[0-9]*) [ "v$ver" = "$REF" ] || { echo "Expected $REF, got v$ver." >&2; exit 1; } ;;
+esac
 
 web=/opt/share/www/kvn-link
 cli=/opt/bin/kvn-link

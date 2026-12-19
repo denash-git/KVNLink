@@ -549,7 +549,7 @@ case "$REQUEST_METHOD:$route" in
         [ -x "$kvn_cli" ] || json_reply '500 Internal Server Error' '{"error":"Утилита /opt/bin/kvn-link не найдена"}'
         body=$(read_body)
         req_ver=$(printf '%s' "$body" | jq -r '.version // ""' 2>/dev/null)
-        ref=main
+        ref=latest
         [ -n "$req_ver" ] && ref="v${req_ver#v}"
         out=$("$kvn_cli" self-update "$ref" 2>&1)
         rc=$?
