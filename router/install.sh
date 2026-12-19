@@ -8,6 +8,11 @@ PATH=/opt/sbin:/opt/bin:/opt/usr/sbin:/opt/usr/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 REPO=${1:-${KVN_LINK_REPO:-denash-git/KVNLink}}
 REF=${2:-${KVN_LINK_REF:-main}}
+service=/opt/etc/init.d/S80lighttpd
+main_conf=/opt/etc/lighttpd/lighttpd.conf
+port_conf=/opt/etc/lighttpd/conf.d/20-kvn-link-port.conf
+pending=$port_conf.pending
+new_server=no
 
 if [ ! -d /opt/etc ]; then
     echo 'ERROR: Entware (/opt) not found. Install Entware on your Keenetic first.' >&2
@@ -35,6 +40,7 @@ ensure_packages() {
     if [ -x /opt/sbin/lighttpd ]; then
         echo '==> Using existing Entware lighttpd (zero extra web daemon).'
     else
+        new_server=yes
         echo 'NOTE: lighttpd not found — will install lightweight lighttpd + modules.'
         missing="$missing lighttpd"
     fi
@@ -46,6 +52,13 @@ ensure_packages() {
         echo "==> Installing missing Entware packages:$missing"
         opkg update
         opkg install $missing
+    fi
+
+    if [ "$new_server" = yes ]; then
+        # Match only Entware's binary when Keenetic WebDAV is also running.
+        sed -i 's|^PROCS=lighttpd$|PROCS=/opt/sbin/lighttpd|' "$service"
+        # opkg packages survive a failed installation. Remember who installed them.
+        if [ ! -e "$port_conf" ]; then : > "$pending"; fi
     fi
 }
 
@@ -70,8 +83,8 @@ web=/opt/share/www/kvn-link
 cli=/opt/bin/kvn-link
 hook=${KVN_LINK_NETFILTER_HOOK:-/opt/etc/ndm/netfilter.d/99-kvn-link.sh}
 dropin=/opt/etc/lighttpd/conf.d/90-kvn-link.conf
-service=/opt/etc/init.d/S80lighttpd
 restore_service=
+added_port=no
 
 restore_path() {
     if [ -e "$backup/$1" ]; then
@@ -93,6 +106,7 @@ rollback() {
     restore_path cli "$cli" || restored=no
     restore_path hook "$hook" || restored=no
     if [ "$new_dropin" = yes ]; then rm -f "$dropin" || restored=no; fi
+    if [ "$added_port" = yes ]; then rm -f "$port_conf" || restored=no; fi
     if [ -n "$restore_service" ]; then
         "$service" "$restore_service" || echo 'WARNING: Cannot restore lighttpd state.' >&2
     fi
@@ -150,15 +164,48 @@ else
     chmod 644 "$dropin"
 fi
 
-if ! /opt/sbin/lighttpd -t -f /opt/etc/lighttpd/lighttpd.conf >/dev/null 2>&1; then
+port=$(awk -F'==' '/\$SERVER\["socket"\]/{ gsub(/[^0-9]/,"",$2); print $2; exit }' "$dropin")
+[ -n "$port" ] || port=2026
+lan_ip=$(ip -o -4 addr show dev br0 2>/dev/null | awk '$3=="inet" && / scope global/ { split($4, a, "/"); print a[1]; exit }')
+
+# The socket in 90-kvn-link.conf alone leaves lighttpd's default listener on 80.
+# Set the default early so later packages (e.g. 80-nfqws.conf) can override it.
+if [ -f "$pending" ] && [ ! -e "$port_conf" ] && ! pidof /opt/sbin/lighttpd >/dev/null 2>&1; then
+    /opt/sbin/lighttpd -p -f "$main_conf" > "$tmp/effective.conf"
+    if ! grep -Eq '^[[:space:]]*server\.port[[:space:]]*=' "$tmp/effective.conf"; then
+        added_port=yes
+        printf 'server.port := %s\n' "$port" > "$port_conf"
+        chmod 644 "$port_conf"
+    fi
+fi
+
+if ! /opt/sbin/lighttpd -tt -f "$main_conf"; then
     echo 'ERROR: lighttpd configuration test failed.' >&2
     exit 1
 fi
 
 echo '==> Reloading Entware lighttpd...'
 restore_service=stop
-if pidof lighttpd >/dev/null 2>&1; then restore_service=restart; fi
+if pidof /opt/sbin/lighttpd >/dev/null 2>&1; then restore_service=restart; fi
 "$service" restart
+
+panel_ready() {
+    curl --noproxy '*' -fsS --max-time 3 "http://$1:$port/api/session" 2>/dev/null |
+        jq -e --arg ver "$ver" '.version == $ver and .mode == "keenetic" and .authenticated == false' >/dev/null 2>&1
+}
+
+ready=no
+for attempt in 1 2 3 4 5; do
+    if panel_ready 127.0.0.1 || { [ -n "$lan_ip" ] && panel_ready "$lan_ip"; }; then
+        ready=yes
+        break
+    fi
+    sleep 1
+done
+if [ "$ready" != yes ]; then
+    echo "ERROR: KVN Link API unavailable on port $port. Check lighttpd ports and CGI settings." >&2
+    exit 1
+fi
 
 if [ ! -x /opt/bin/sing-box ] || ! /opt/bin/sing-box version 2>/dev/null | grep -q '\-lx\.'; then
     echo '==> Installing sing-box-lx core...'
@@ -167,9 +214,7 @@ fi
 
 trap 'rm -rf "$tmp"' EXIT
 trap - HUP INT TERM
+[ ! -f "$pending" ] || rm -f "$pending"
 
-port=$(awk -F'==' '/\$SERVER\["socket"\]/{ gsub(/[^0-9]/,"",$2); print $2; exit }' "$dropin")
-[ -n "$port" ] || port=2026
-lan_ip=$(ip -o -4 addr show dev br0 2>/dev/null | awk '$3=="inet" && / scope global/ { split($4, a, "/"); print a[1]; exit }')
 [ -n "$lan_ip" ] || lan_ip='<router-ip>'
 echo "Done! KVN Link v$ver is running at: http://$lan_ip:$port"
